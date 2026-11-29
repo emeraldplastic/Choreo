@@ -1,13 +1,15 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { Editor } from './components/Editor';
-import { OutputPanel } from './components/OutputPanel';
+import { TerminalPanel, TerminalPanelRef } from './components/TerminalPanel';
 import { Header } from './components/Header';
 import { useCollaboration } from './hooks/useCollaboration';
 
 export function App() {
   const [code, setCode] = useState('');
-  const [output, setOutput] = useState<string[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
   const [language, setLanguage] = useState<'javascript' | 'python'>('javascript');
+  const terminalRef = useRef<TerminalPanelRef>(null);
+
   const {
     ydoc,
     provider,
@@ -26,13 +28,14 @@ export function App() {
   }, []);
 
   const handleRun = () => {
-    // Phase 1: local eval for JS only (will be replaced by Docker runner in PR #5-7)
-    setOutput([]);
-    const logs: string[] = [];
+    if (isRunning) return;
+    setIsRunning(true);
+
+    const logs: Array<{ type: 'log' | 'err' | 'warn'; text: string }> = [];
     const fakeConsole = {
-      log: (...args: unknown[]) => logs.push(args.map(String).join(' ')),
-      error: (...args: unknown[]) => logs.push(`[ERR] ${args.map(String).join(' ')}`),
-      warn: (...args: unknown[]) => logs.push(`[WARN] ${args.map(String).join(' ')}`),
+      log: (...args: unknown[]) => logs.push({ type: 'log', text: args.map(String).join(' ') }),
+      error: (...args: unknown[]) => logs.push({ type: 'err', text: args.map(String).join(' ') }),
+      warn: (...args: unknown[]) => logs.push({ type: 'warn', text: args.map(String).join(' ') }),
     };
 
     // Read latest content from the shared Y.Doc
@@ -40,12 +43,28 @@ export function App() {
       ? ydoc.current.getText('codemirror').toString()
       : code;
 
+    const startTime = performance.now();
+
     try {
       const fn = new Function('console', currentCode);
       fn(fakeConsole);
-      setOutput(logs.length ? logs : ['(no output)']);
+      const duration = Math.round(performance.now() - startTime);
+
+      terminalRef.current?.printRunOutput({
+        status: 'success',
+        duration,
+        logs,
+      });
     } catch (err) {
-      setOutput([`Error: ${err instanceof Error ? err.message : String(err)}`]);
+      const duration = Math.round(performance.now() - startTime);
+      terminalRef.current?.printRunOutput({
+        status: 'error',
+        duration,
+        logs,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setIsRunning(false);
     }
   };
 
@@ -71,7 +90,7 @@ export function App() {
           onDocChange={handleDocChange}
           onTyping={setLocalTyping}
         />
-        <OutputPanel lines={output} />
+        <TerminalPanel ref={terminalRef} isRunning={isRunning} />
       </main>
     </div>
   );

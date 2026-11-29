@@ -20,7 +20,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 * [x] **Contribution 3 (`feat: multi-cursor awareness & presence`)**:
   - Wire up Yjs awareness protocol to display peer cursors with random user colors and usernames.
   - Add peer connection status list in the top bar.
-* [ ] **Contribution 4 (`feat: terminal panel with xterm.js`)**:
+* [x] **Contribution 4 (`feat: terminal panel with xterm.js`)**:
   - Integrate `xterm.js` and `xterm-addon-fit` into a bottom drawer / side panel for execution output.
   - Implement client-side ANSI escape sequence rendering and clear/reset actions.
 

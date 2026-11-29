@@ -519,59 +519,187 @@ html, body, #root {
   min-height: 0;
 }
 
-/* ── Output Panel ────────────────────────────────────────── */
-.output-panel {
-  height: 200px;
-  min-height: 120px;
-  background: #0d1117;
-  border-top: 1px solid #30363d;
+/* ── Terminal Drawer ─────────────────────────────────────── */
+.terminal-drawer {
   display: flex;
   flex-direction: column;
+  background: #0d1117;
+  border-top: 1px solid #30363d;
   flex-shrink: 0;
+  transition: height 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: hidden;
+  position: relative;
+  z-index: 10;
 }
 
-.output-header {
+.terminal-drawer.normal {
+  height: 220px;
+  min-height: 120px;
+}
+
+.terminal-drawer.collapsed {
+  height: 38px;
+  min-height: 38px;
+}
+
+.terminal-drawer.expanded {
+  height: 450px;
+  max-height: 80vh;
+}
+
+.terminal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 16px;
+  padding: 0 16px;
+  height: 38px;
   background: #161b22;
   border-bottom: 1px solid #21262d;
-  font-size: 12px;
+  flex-shrink: 0;
+  user-select: none;
 }
 
-.output-title {
+.terminal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.terminal-title {
+  font-size: 12px;
   font-weight: 600;
   color: #8b949e;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
-.output-count {
-  color: #58a6ff;
+.terminal-status-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-weight: 500;
 }
 
-.output-content {
-  flex: 1;
-  overflow: auto;
-  padding: 10px 16px;
-  font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
+.terminal-status-badge.idle {
+  background: rgba(139, 148, 158, 0.15);
+  color: #8b949e;
 }
 
-.output-placeholder {
-  color: #484f58;
-  font-style: italic;
+.terminal-status-badge.running {
+  background: rgba(88, 166, 255, 0.2);
+  color: #58a6ff;
 }
 
-.output-line {
+.status-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.terminal-status-badge.running .status-indicator-dot {
+  animation: pulse-dot 1s infinite alternate;
+}
+
+@keyframes pulse-dot {
+  from { opacity: 0.4; transform: scale(0.8); }
+  to { opacity: 1; transform: scale(1.2); }
+}
+
+.terminal-meta {
+  font-size: 11px;
+  color: #58a6ff;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.terminal-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-action-btn {
+  background: transparent;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  color: #8b949e;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.terminal-action-btn:hover {
+  background: #21262d;
+  color: #e6edf3;
+  border-color: #58a6ff;
+}
+
+.terminal-size-controls {
+  display: flex;
+  align-items: center;
+  margin-left: 6px;
+  border-left: 1px solid #30363d;
+  padding-left: 6px;
+  gap: 2px;
+}
+
+.size-btn {
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  font-size: 11px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: all 0.15s ease;
+}
+
+.size-btn:hover {
+  background: #21262d;
   color: #e6edf3;
 }
 
-.output-error {
-  color: #f85149;
+.size-btn.active {
+  color: #58a6ff;
+}
+
+.terminal-canvas-container {
+  flex: 1;
+  padding: 8px 12px;
+  overflow: hidden;
+  background: #0d1117;
+}
+
+.terminal-canvas-container.hidden {
+  display: none;
+}
+
+/* xterm.js custom scrollbar styling */
+.terminal-canvas-container .xterm {
+  height: 100%;
+}
+
+.terminal-canvas-container .xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+}
+
+.terminal-canvas-container .xterm-viewport::-webkit-scrollbar-track {
+  background: #0d1117;
+}
+
+.terminal-canvas-container .xterm-viewport::-webkit-scrollbar-thumb {
+  background: #21262d;
+  border-radius: 4px;
+}
+
+.terminal-canvas-container .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: #30363d;
 }
