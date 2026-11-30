@@ -27,7 +27,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 ---
 
 ### 📌 Week 3: Isolated Docker Execution Engine
-* [ ] **Contribution 5 (`feat: docker sandbox runner daemon`)**:
+* [x] **Contribution 5 (`feat: docker sandbox runner daemon`)**:
   - Build initial runner service (Node.js/Go) that mounts code snippets into an ephemeral container.
   - Enforce resource constraints: `--memory=128m`, `--cpus=0.5`, `--network none`, `--pids-limit=64`.
 * [ ] **Contribution 6 (`feat: execution timeout & exit-code handling`)**:
