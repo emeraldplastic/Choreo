@@ -1,9 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG } from './config.js';
 import { getLanguageConfig } from './languages.js';
+import {
+  classifyExecutionOutcome,
+  createExecutionWatchdog,
+  forceRemoveContainer,
+  inspectContainerOom,
+  normalizeTimeoutMs,
+} from './watchdog.js';
 
 let isDockerAvailableCache = null;
 
@@ -33,19 +41,27 @@ export async function checkDockerAvailable() {
  *  - PIDs limit: 64
  *  - Read-only root filesystem
  */
-export function buildDockerArgs({ hostDir, langConfig }) {
+export function buildDockerArgs({ hostDir, langConfig, containerName = null, autoRemove = true }) {
   const { MEMORY, MEMORY_SWAP, CPUS, PIDS_LIMIT, NETWORK, READ_ONLY } =
     CONFIG.RESOURCE_LIMITS;
 
-  const args = [
-    'run',
-    '--rm',
+  const args = ['run'];
+
+  if (autoRemove) {
+    args.push('--rm');
+  }
+
+  if (containerName) {
+    args.push('--name', containerName);
+  }
+
+  args.push(
     `--memory=${MEMORY}`,
     `--memory-swap=${MEMORY_SWAP}`,
     `--cpus=${CPUS}`,
     `--pids-limit=${PIDS_LIMIT}`,
     `--network=${NETWORK}`,
-  ];
+  );
 
   if (READ_ONLY) {
     args.push('--read-only');
@@ -74,6 +90,7 @@ export async function executeInSandbox({
   stdin = '',
 }) {
   const langConfig = getLanguageConfig(language);
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
   const startTime = performance.now();
 
   // Create isolated temp directory for mounting
@@ -81,122 +98,95 @@ export async function executeInSandbox({
   const sourceFilePath = join(tempDir, langConfig.fileName);
 
   try {
-    // Write code snippet to source file
     await writeFile(sourceFilePath, code, 'utf8');
 
     const dockerAvailable = await checkDockerAvailable();
 
     if (dockerAvailable) {
-      return await runDocker({
-        tempDir,
-        langConfig,
-        stdin,
-        timeoutMs,
-        startTime,
-      });
-    } else {
-      // Graceful fallback for environments without Docker daemon
-      return await runLocalFallback({
-        sourceFilePath,
-        langConfig,
-        stdin,
-        timeoutMs,
-        startTime,
-      });
+      const containerName = `choreo-sbx-${randomUUID().slice(0, 12)}`;
+      try {
+        return await spawnAndMonitor({
+          command: 'docker',
+          args: buildDockerArgs({
+            hostDir: tempDir,
+            langConfig,
+            containerName,
+            autoRemove: false,
+          }),
+          stdin,
+          timeoutMs: effectiveTimeoutMs,
+          startTime,
+          containerName,
+          sandboxed: true,
+          engine: 'docker',
+          extraFields: { resourceLimits: CONFIG.RESOURCE_LIMITS },
+        });
+      } finally {
+        await forceRemoveContainer(containerName);
+      }
     }
+
+    // Graceful fallback for environments without Docker daemon
+    return await spawnAndMonitor({
+      command: langConfig.localCommand,
+      args: langConfig.localArgs(sourceFilePath),
+      stdin,
+      timeoutMs: effectiveTimeoutMs,
+      startTime,
+      containerName: null,
+      sandboxed: false,
+      engine: 'local-process-fallback',
+      extraFields: {
+        warning: 'Docker daemon was not detected; executed in local process fallback.',
+      },
+    });
   } finally {
     // Always clean up ephemeral workspace
     await rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-function runDocker({ tempDir, langConfig, stdin, timeoutMs, startTime }) {
-  return new Promise((resolve) => {
-    const dockerArgs = buildDockerArgs({ hostDir: tempDir, langConfig });
-    const child = spawn('docker', dockerArgs, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeoutMs);
-
-    if (stdin && child.stdin) {
-      child.stdin.write(stdin);
-      child.stdin.end();
-    } else if (child.stdin) {
-      child.stdin.end();
-    }
-
-    child.stdout.on('data', (chunk) => {
-      if (stdout.length < CONFIG.MAX_BUFFER_BYTES) {
-        stdout += chunk.toString();
-      }
-    });
-
-    child.stderr.on('data', (chunk) => {
-      if (stderr.length < CONFIG.MAX_BUFFER_BYTES) {
-        stderr += chunk.toString();
-      }
-    });
-
-    child.on('close', (exitCode) => {
-      clearTimeout(timer);
-      const durationMs = Math.round(performance.now() - startTime);
-
-      resolve({
-        status: timedOut ? 'timeout' : exitCode === 0 ? 'success' : 'error',
-        exitCode: timedOut ? 124 : (exitCode ?? 1),
-        stdout: stdout.trimEnd(),
-        stderr: timedOut
-          ? `Execution timed out after ${timeoutMs}ms\n` + stderr.trimEnd()
-          : stderr.trimEnd(),
-        durationMs,
-        sandboxed: true,
-        engine: 'docker',
-        resourceLimits: CONFIG.RESOURCE_LIMITS,
-      });
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      const durationMs = Math.round(performance.now() - startTime);
-
-      resolve({
-        status: 'error',
-        exitCode: 1,
-        stdout: stdout.trimEnd(),
-        stderr: `Failed to spawn docker process: ${err.message}`,
-        durationMs,
-        sandboxed: false,
-        engine: 'docker',
-      });
-    });
-  });
+function appendBoundedChunk(current, chunk, maxBytes) {
+  const incoming = chunk.toString();
+  const nextByteCount = current.bytes + Buffer.byteLength(incoming, 'utf8');
+  if (current.text.length >= maxBytes) {
+    return { text: current.text, bytes: nextByteCount, truncated: true };
+  }
+  const remaining = maxBytes - current.text.length;
+  if (incoming.length <= remaining) {
+    return { text: current.text + incoming, bytes: nextByteCount, truncated: current.truncated };
+  }
+  return {
+    text: current.text + incoming.slice(0, remaining),
+    bytes: nextByteCount,
+    truncated: true,
+  };
 }
 
-function runLocalFallback({ sourceFilePath, langConfig, stdin, timeoutMs, startTime }) {
+function spawnAndMonitor({
+  command,
+  args,
+  stdin,
+  timeoutMs,
+  startTime,
+  containerName,
+  sandboxed,
+  engine,
+  extraFields = {},
+}) {
   return new Promise((resolve) => {
-    const cmd = langConfig.localCommand;
-    const args = langConfig.localArgs(sourceFilePath);
-
-    const child = spawn(cmd, args, {
+    const child = spawn(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
+    let stdoutState = { text: '', bytes: 0, truncated: false };
+    let stderrState = { text: '', bytes: 0, truncated: false };
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeoutMs);
+    const watchdog = createExecutionWatchdog({
+      child,
+      timeoutMs,
+      containerName,
+    });
 
     if (stdin && child.stdin) {
       child.stdin.write(stdin);
@@ -206,47 +196,85 @@ function runLocalFallback({ sourceFilePath, langConfig, stdin, timeoutMs, startT
     }
 
     child.stdout.on('data', (chunk) => {
-      if (stdout.length < CONFIG.MAX_BUFFER_BYTES) {
-        stdout += chunk.toString();
-      }
+      stdoutState = appendBoundedChunk(stdoutState, chunk, CONFIG.MAX_BUFFER_BYTES);
     });
 
     child.stderr.on('data', (chunk) => {
-      if (stderr.length < CONFIG.MAX_BUFFER_BYTES) {
-        stderr += chunk.toString();
-      }
+      stderrState = appendBoundedChunk(stderrState, chunk, CONFIG.MAX_BUFFER_BYTES);
     });
 
-    child.on('close', (exitCode) => {
-      clearTimeout(timer);
+    child.on('close', async (exitCode, signal) => {
+      watchdog.stop();
       const durationMs = Math.round(performance.now() - startTime);
+      const timedOut = watchdog.isTimedOut();
+      const oomKilled = containerName ? await inspectContainerOom(containerName) : false;
+
+      const outcome = classifyExecutionOutcome({
+        exitCode,
+        signal,
+        timedOut,
+        oomKilled,
+      });
+
+      const memoryPeakBytes = watchdog.getMemoryPeakBytes();
+      const memoryPeakMb = Number((memoryPeakBytes / (1024 * 1024)).toFixed(2));
+      const trimmedStderr = stderrState.text.trimEnd();
+
+      let finalStderr = trimmedStderr;
+      if (timedOut) {
+        finalStderr = `Execution timed out after ${timeoutMs}ms${trimmedStderr ? `\n${trimmedStderr}` : ''}`;
+      } else if (outcome.oomKilled && !trimmedStderr) {
+        finalStderr = `Execution terminated: container exceeded memory limit (${CONFIG.RESOURCE_LIMITS.MEMORY})`;
+      }
 
       resolve({
-        status: timedOut ? 'timeout' : exitCode === 0 ? 'success' : 'error',
-        exitCode: timedOut ? 124 : (exitCode ?? 1),
-        stdout: stdout.trimEnd(),
-        stderr: timedOut
-          ? `Execution timed out after ${timeoutMs}ms\n` + stderr.trimEnd()
-          : stderr.trimEnd(),
+        status: outcome.status,
+        exitCode: outcome.exitCode,
+        signal: outcome.signal,
+        exitReason: outcome.exitReason,
+        oomKilled: outcome.oomKilled,
+        stdout: stdoutState.text.trimEnd(),
+        stderr: finalStderr,
         durationMs,
-        sandboxed: false,
-        engine: 'local-process-fallback',
-        warning: 'Docker daemon was not detected; executed in local process fallback.',
+        timeoutMs,
+        metrics: {
+          durationMs,
+          memoryPeakBytes,
+          memoryPeakMb,
+          stdoutBytes: stdoutState.bytes,
+          stderrBytes: stderrState.bytes,
+          truncated: stdoutState.truncated || stderrState.truncated,
+        },
+        sandboxed,
+        engine,
+        ...extraFields,
       });
     });
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      watchdog.stop();
       const durationMs = Math.round(performance.now() - startTime);
 
       resolve({
         status: 'error',
         exitCode: 1,
-        stdout: stdout.trimEnd(),
-        stderr: `Local fallback runner error: ${err.message}`,
+        signal: null,
+        exitReason: 'spawn_error',
+        oomKilled: false,
+        stdout: stdoutState.text.trimEnd(),
+        stderr: `Failed to spawn ${engine} process: ${err.message}`,
         durationMs,
+        timeoutMs,
+        metrics: {
+          durationMs,
+          memoryPeakBytes: 0,
+          memoryPeakMb: 0,
+          stdoutBytes: stdoutState.bytes,
+          stderrBytes: stderrState.bytes,
+          truncated: stdoutState.truncated || stderrState.truncated,
+        },
         sandboxed: false,
-        engine: 'local-process-fallback',
+        engine,
       });
     });
   });

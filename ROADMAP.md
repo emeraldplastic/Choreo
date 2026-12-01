@@ -30,7 +30,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 * [x] **Contribution 5 (`feat: docker sandbox runner daemon`)**:
   - Build initial runner service (Node.js/Go) that mounts code snippets into an ephemeral container.
   - Enforce resource constraints: `--memory=128m`, `--cpus=0.5`, `--network none`, `--pids-limit=64`.
-* [ ] **Contribution 6 (`feat: execution timeout & exit-code handling`)**:
+* [x] **Contribution 6 (`feat: execution timeout & exit-code handling`)**:
   - Add wall-clock execution watchdog (kill containers after 10 seconds to thwart infinite loops).
   - Return exit codes, runtime duration, and memory peak metrics with stdout/stderr.
 

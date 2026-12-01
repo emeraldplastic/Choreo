@@ -6,9 +6,10 @@
   "scripts": {
     "dev:client": "npm -w client run dev",
     "dev:server": "npm -w server run dev",
+    "dev:runner": "npm -w runner run dev",
     "build": "npm -w client run build",
     "lint": "npm -w client run lint",
-    "test": "echo \"No tests yet\""
+    "test": "npm -w runner run test"
   },
   "workspaces": [
     "client",
