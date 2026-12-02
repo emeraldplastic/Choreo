@@ -88,6 +88,8 @@ export async function executeInSandbox({
   code,
   timeoutMs = CONFIG.DEFAULT_TIMEOUT_MS,
   stdin = '',
+  onStdout = null,
+  onStderr = null,
 }) {
   const langConfig = getLanguageConfig(language);
   const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
@@ -119,6 +121,8 @@ export async function executeInSandbox({
           containerName,
           sandboxed: true,
           engine: 'docker',
+          onStdout,
+          onStderr,
           extraFields: { resourceLimits: CONFIG.RESOURCE_LIMITS },
         });
       } finally {
@@ -136,6 +140,8 @@ export async function executeInSandbox({
       containerName: null,
       sandboxed: false,
       engine: 'local-process-fallback',
+      onStdout,
+      onStderr,
       extraFields: {
         warning: 'Docker daemon was not detected; executed in local process fallback.',
       },
@@ -172,6 +178,8 @@ function spawnAndMonitor({
   containerName,
   sandboxed,
   engine,
+  onStdout = null,
+  onStderr = null,
   extraFields = {},
 }) {
   return new Promise((resolve) => {
@@ -197,10 +205,16 @@ function spawnAndMonitor({
 
     child.stdout.on('data', (chunk) => {
       stdoutState = appendBoundedChunk(stdoutState, chunk, CONFIG.MAX_BUFFER_BYTES);
+      if (onStdout) {
+        onStdout(chunk.toString());
+      }
     });
 
     child.stderr.on('data', (chunk) => {
       stderrState = appendBoundedChunk(stderrState, chunk, CONFIG.MAX_BUFFER_BYTES);
+      if (onStderr) {
+        onStderr(chunk.toString());
+      }
     });
 
     child.on('close', async (exitCode, signal) => {

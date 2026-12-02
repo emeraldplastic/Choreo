@@ -128,3 +128,20 @@ test('executeInSandbox terminates infinite loops when wall-clock watchdog fires'
   assert.match(result.stderr, /timed out after 250ms/i);
   assert.ok(result.durationMs >= 200);
 });
+
+test('executeInSandbox streams stdout and stderr chunks in real time', async () => {
+  const stdoutChunks = [];
+  const stderrChunks = [];
+
+  const result = await executeInSandbox({
+    language: 'javascript',
+    code: 'console.log("chunk-1"); console.error("err-1");',
+    timeoutMs: 3000,
+    onStdout: (chunk) => stdoutChunks.push(chunk),
+    onStderr: (chunk) => stderrChunks.push(chunk),
+  });
+
+  assert.equal(result.status, 'success');
+  assert.match(stdoutChunks.join(''), /chunk-1/);
+  assert.match(stderrChunks.join(''), /err-1/);
+});

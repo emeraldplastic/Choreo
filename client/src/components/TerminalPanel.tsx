@@ -9,14 +9,34 @@ export interface RunLog {
 }
 
 export interface RunResult {
-  status: 'success' | 'error';
+  status: 'success' | 'error' | 'timeout';
   duration: number;
   logs: RunLog[];
+  error?: string;
+  exitCode?: number;
+  memoryPeakMb?: number;
+}
+
+export interface StreamStartMeta {
+  jobId: string;
+  language: string;
+  engineLabel?: string;
+}
+
+export interface StreamFinishMeta {
+  status: 'success' | 'error' | 'timeout';
+  exitCode: number;
+  durationMs: number;
+  memoryPeakMb?: number;
+  engine?: string;
   error?: string;
 }
 
 export interface TerminalPanelRef {
   printRunOutput: (result: RunResult) => void;
+  startStream: (meta: StreamStartMeta) => void;
+  appendStreamChunk: (stream: 'stdout' | 'stderr', chunk: string) => void;
+  finishStream: (meta: StreamFinishMeta) => void;
   clear: () => void;
   reset: () => void;
   write: (data: string) => void;
@@ -43,7 +63,7 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
 
   const printBanner = useCallback((term: Terminal) => {
     term.writeln('\x1b[1;35m╭─────────────────────────────────────────────────────────────╮\x1b[0m');
-    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Execution Terminal\x1b[0m \x1b[90mv0.1.0\x1b[0m                       \x1b[1;35m│\x1b[0m');
+    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Execution Terminal\x1b[0m \x1b[90mv0.2.0\x1b[0m                       \x1b[1;35m│\x1b[0m');
     term.writeln('\x1b[1;35m│\x1b[0m  \x1b[90mReal-time ANSI stream multiplexer & execution runner\x1b[0m       \x1b[1;35m│\x1b[0m');
     term.writeln('\x1b[1;35m╰─────────────────────────────────────────────────────────────╯\x1b[0m');
     term.writeln('\x1b[90mClick \x1b[1;32m▶ Run\x1b[90m to execute your code snippet in the sandbox.\x1b[0m');
@@ -86,10 +106,57 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
     }
   }, []);
 
-  // Expose methods to parent via ref
+  // Expose buffered & streaming methods to parent via ref
   useImperativeHandle(
     ref,
     () => ({
+      startStream: (meta: StreamStartMeta) => {
+        const term = termRef.current;
+        if (!term) return;
+        const timeStr = new Date().toLocaleTimeString();
+        const engine = meta.engineLabel ? ` \x1b[90m[${meta.engineLabel}]\x1b[0m` : '';
+        term.writeln(
+          `\x1b[90m[${timeStr}]\x1b[0m \x1b[1;34m▶ Running ${meta.language}\x1b[0m \x1b[90m(${meta.jobId})\x1b[0m${engine}`,
+        );
+        setLineCount((prev) => prev + 1);
+      },
+      appendStreamChunk: (stream: 'stdout' | 'stderr', chunk: string) => {
+        const term = termRef.current;
+        if (!term || !chunk) return;
+        if (stream === 'stderr') {
+          term.write(`\x1b[31m${chunk}\x1b[0m`);
+        } else {
+          term.write(chunk);
+        }
+        const chunkLines = chunk.split('\n').length - 1;
+        setLineCount((prev) => prev + Math.max(1, chunkLines));
+      },
+      finishStream: (meta: StreamFinishMeta) => {
+        const term = termRef.current;
+        if (!term) return;
+        term.writeln('');
+        const memInfo =
+          meta.memoryPeakMb && meta.memoryPeakMb > 0 ? ` · ${meta.memoryPeakMb}MB peak` : '';
+        const engineInfo = meta.engine ? ` · ${meta.engine}` : '';
+
+        if (meta.status === 'timeout') {
+          term.writeln(
+            `\x1b[1;33m⏱ Execution timed out (code ${meta.exitCode})\x1b[0m \x1b[90m(${meta.durationMs}ms${memInfo}${engineInfo})\x1b[0m\r\n`,
+          );
+        } else if (meta.status === 'error') {
+          if (meta.error) {
+            term.writeln(`\x1b[1;41;37m ERROR \x1b[0m \x1b[31m${meta.error}\x1b[0m`);
+          }
+          term.writeln(
+            `\x1b[1;31m✖ Process exited with code ${meta.exitCode}\x1b[0m \x1b[90m(${meta.durationMs}ms${memInfo}${engineInfo})\x1b[0m\r\n`,
+          );
+        } else {
+          term.writeln(
+            `\x1b[1;32m✔ Process exited successfully (code 0)\x1b[0m \x1b[90m(${meta.durationMs}ms${memInfo}${engineInfo})\x1b[0m\r\n`,
+          );
+        }
+        setLineCount((prev) => prev + 1);
+      },
       printRunOutput: (result: RunResult) => {
         const term = termRef.current;
         if (!term) return;
@@ -179,7 +246,6 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
 
     printBanner(term);
 
-    // Initial fit with slight delay to ensure layout dimensions
     const fitTimer = setTimeout(() => {
       try {
         fitAddon.fit();
@@ -188,7 +254,6 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
       }
     }, 50);
 
-    // Resize observer to re-fit xterm when panel resizes
     const observer = new ResizeObserver(() => {
       try {
         fitAddon.fit();
@@ -207,7 +272,6 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
     };
   }, [printBanner]);
 
-  // Re-fit when panel height state changes
   useEffect(() => {
     const timer = setTimeout(() => {
       try {

@@ -1,5 +1,6 @@
 // Choreo Execution Runner Daemon
-// Enforces Docker sandboxing, wall-clock execution watchdogs, and exit-code / memory telemetry:
+// Enforces Docker sandboxing, wall-clock execution watchdogs, streaming NDJSON output,
+// and exit-code / memory telemetry:
 //   - Memory cap: 128MB (--memory=128m)
 //   - CPU quota: 0.5 cores (--cpus=0.5)
 //   - Network isolated: (--network none)
@@ -27,13 +28,40 @@ const metrics = {
   startTime: Date.now(),
 };
 
+function validateExecutionRequest(body) {
+  const { language, code, timeoutMs, stdin } = body || {};
+  if (!language) {
+    return { error: 'Missing required field: "language"' };
+  }
+  if (typeof code !== 'string') {
+    return { error: 'Missing or invalid field: "code" (must be a string)' };
+  }
+  return {
+    language,
+    code,
+    effectiveTimeoutMs: normalizeTimeoutMs(timeoutMs),
+    stdin: stdin || '',
+  };
+}
+
+function recordOutcomeMetrics(result) {
+  metrics.totalDurationMs += result.durationMs || 0;
+  if (result.status === 'success') metrics.successfulJobs += 1;
+  else if (result.status === 'timeout') metrics.timedOutJobs += 1;
+  else metrics.failedJobs += 1;
+
+  if (result.oomKilled) {
+    metrics.oomKilledJobs += 1;
+  }
+}
+
 // ── Health & Status ─────────────────────────────────────────
 app.get('/health', async (_req, res) => {
   const docker = await checkDockerAvailable();
   res.json({
     service: 'choreo-runner',
     status: 'ok',
-    version: '0.4.0',
+    version: '0.5.0',
     dockerAvailable: docker,
     supportedLanguages: Object.keys(SUPPORTED_LANGUAGES),
     resourceLimits: CONFIG.RESOURCE_LIMITS,
@@ -42,6 +70,7 @@ app.get('/health', async (_req, res) => {
       defaultMs: CONFIG.DEFAULT_TIMEOUT_MS,
       maxMs: CONFIG.MAX_TIMEOUT_MS,
     },
+    streaming: true,
     uptimeSeconds: Math.floor(process.uptime()),
     activeJobs: metrics.activeJobs,
   });
@@ -57,44 +86,27 @@ app.get('/metrics', (_req, res) => {
   });
 });
 
-// ── Code Execution Endpoint ─────────────────────────────────
+// ── Buffered Code Execution Endpoint ────────────────────────
 app.post('/execute', async (req, res) => {
-  const { language, code, timeoutMs, stdin } = req.body || {};
-
-  if (!language) {
-    return res.status(400).json({ error: 'Missing required field: "language"' });
+  const parsed = validateExecutionRequest(req.body);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
   }
 
-  if (typeof code !== 'string') {
-    return res.status(400).json({ error: 'Missing or invalid field: "code" (must be a string)' });
-  }
-
-  const jobId = `job-${randomUUID().slice(0, 8)}`;
-  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
+  const jobId = req.body?.jobId || `job-${randomUUID().slice(0, 8)}`;
   metrics.totalJobs += 1;
   metrics.activeJobs += 1;
 
   try {
     const result = await executeInSandbox({
-      language,
-      code,
-      timeoutMs: effectiveTimeoutMs,
-      stdin: stdin || '',
+      language: parsed.language,
+      code: parsed.code,
+      timeoutMs: parsed.effectiveTimeoutMs,
+      stdin: parsed.stdin,
     });
 
-    metrics.totalDurationMs += result.durationMs || 0;
-    if (result.status === 'success') metrics.successfulJobs += 1;
-    else if (result.status === 'timeout') metrics.timedOutJobs += 1;
-    else metrics.failedJobs += 1;
-
-    if (result.oomKilled) {
-      metrics.oomKilledJobs += 1;
-    }
-
-    res.json({
-      jobId,
-      ...result,
-    });
+    recordOutcomeMetrics(result);
+    res.json({ jobId, ...result });
   } catch (err) {
     metrics.failedJobs += 1;
     res.status(500).json({
@@ -107,7 +119,7 @@ app.post('/execute', async (req, res) => {
       stdout: '',
       stderr: err instanceof Error ? err.message : String(err),
       durationMs: 0,
-      timeoutMs: effectiveTimeoutMs,
+      timeoutMs: parsed.effectiveTimeoutMs,
       metrics: {
         durationMs: 0,
         memoryPeakBytes: 0,
@@ -120,6 +132,61 @@ app.post('/execute', async (req, res) => {
     });
   } finally {
     metrics.activeJobs = Math.max(0, metrics.activeJobs - 1);
+  }
+});
+
+// ── Streaming NDJSON Code Execution Endpoint ────────────────
+app.post('/execute/stream', async (req, res) => {
+  const parsed = validateExecutionRequest(req.body);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  const jobId = req.body?.jobId || `job-${randomUUID().slice(0, 8)}`;
+  metrics.totalJobs += 1;
+  metrics.activeJobs += 1;
+
+  res.status(200);
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const emitEvent = (event) => {
+    if (!res.writableEnded) {
+      res.write(`${JSON.stringify({ jobId, timestamp: Date.now(), ...event })}\n`);
+    }
+  };
+
+  emitEvent({
+    type: 'started',
+    language: parsed.language,
+    timeoutMs: parsed.effectiveTimeoutMs,
+  });
+
+  try {
+    const result = await executeInSandbox({
+      language: parsed.language,
+      code: parsed.code,
+      timeoutMs: parsed.effectiveTimeoutMs,
+      stdin: parsed.stdin,
+      onStdout: (chunk) => emitEvent({ type: 'stdout', chunk }),
+      onStderr: (chunk) => emitEvent({ type: 'stderr', chunk }),
+    });
+
+    recordOutcomeMetrics(result);
+    emitEvent({ type: 'done', result });
+  } catch (err) {
+    metrics.failedJobs += 1;
+    emitEvent({
+      type: 'error',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    metrics.activeJobs = Math.max(0, metrics.activeJobs - 1);
+    if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 

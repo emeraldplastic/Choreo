@@ -9,7 +9,7 @@
     "dev:runner": "npm -w runner run dev",
     "build": "npm -w client run build",
     "lint": "npm -w client run lint",
-    "test": "npm -w runner run test"
+    "test": "npm -w runner run test && npm -w server run test"
   },
   "workspaces": [
     "client",
