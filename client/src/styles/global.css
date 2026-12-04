@@ -703,3 +703,103 @@ html, body, #root {
 .terminal-canvas-container .xterm-viewport::-webkit-scrollbar-thumb:hover {
   background: #30363d;
 }
+
+/* ── Room-Wide Execution Notification Banner ─────────────── */
+.runner-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 16px;
+  font-size: 12px;
+  background: rgba(88, 166, 255, 0.08);
+  border-bottom: 1px solid #21262d;
+  flex-shrink: 0;
+  gap: 12px;
+}
+
+.runner-banner.status-success {
+  background: rgba(63, 185, 80, 0.08);
+}
+
+.runner-banner.status-error {
+  background: rgba(248, 81, 73, 0.1);
+}
+
+.runner-banner.status-timeout {
+  background: rgba(210, 153, 34, 0.1);
+}
+
+.runner-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.runner-avatar-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.runner-banner-text {
+  color: #c9d1d9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.runner-you-tag {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: #238636;
+  color: #fff;
+}
+
+.runner-lang-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #8b949e;
+  background: #21262d;
+  border: 1px solid #30363d;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.runner-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.runner-outcome-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #8b949e;
+}
+
+.runner-banner-dismiss {
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+
+.runner-banner-dismiss:hover {
+  color: #e6edf3;
+  background: #21262d;
+}

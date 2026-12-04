@@ -24,7 +24,12 @@ export function App() {
     setLocalTyping,
   } = useCollaboration();
 
-  const { isRunning, execute } = useExecutionStream(terminalRef);
+  const { isRunning, runnerBanner, dismissBanner, execute } = useExecutionStream(terminalRef, {
+    roomId,
+    userName,
+    userColor,
+    clientId,
+  });
 
   const handleDocChange = useCallback((value: string) => {
     setCode(value);
@@ -38,8 +43,6 @@ export function App() {
     void execute({
       language,
       code: currentCode,
-      roomId,
-      requesterId: clientId ? String(clientId) : userName,
     });
   };
 
@@ -65,7 +68,12 @@ export function App() {
           onDocChange={handleDocChange}
           onTyping={setLocalTyping}
         />
-        <TerminalPanel ref={terminalRef} isRunning={isRunning} />
+        <TerminalPanel
+          ref={terminalRef}
+          isRunning={isRunning}
+          runnerBanner={runnerBanner}
+          onDismissBanner={dismissBanner}
+        />
       </main>
     </div>
   );

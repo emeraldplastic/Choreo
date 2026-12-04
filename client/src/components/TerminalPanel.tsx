@@ -21,6 +21,8 @@ export interface StreamStartMeta {
   jobId: string;
   language: string;
   engineLabel?: string;
+  requesterName?: string;
+  isSelf?: boolean;
 }
 
 export interface StreamFinishMeta {
@@ -30,6 +32,17 @@ export interface StreamFinishMeta {
   memoryPeakMb?: number;
   engine?: string;
   error?: string;
+}
+
+export interface RunnerBannerInfo {
+  jobId: string;
+  requesterName: string;
+  requesterColor: string;
+  language: string;
+  status: 'running' | 'success' | 'error' | 'timeout';
+  durationMs?: number;
+  exitCode?: number;
+  isSelf: boolean;
 }
 
 export interface TerminalPanelRef {
@@ -45,13 +58,15 @@ export interface TerminalPanelRef {
 
 interface TerminalPanelProps {
   isRunning?: boolean;
+  runnerBanner?: RunnerBannerInfo | null;
+  onDismissBanner?: () => void;
   onClear?: () => void;
 }
 
 type PanelHeight = 'collapsed' | 'normal' | 'expanded';
 
 export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(function TerminalPanel(
-  { isRunning = false, onClear },
+  { isRunning = false, runnerBanner = null, onDismissBanner, onClear },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -63,10 +78,10 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
 
   const printBanner = useCallback((term: Terminal) => {
     term.writeln('\x1b[1;35m╭─────────────────────────────────────────────────────────────╮\x1b[0m');
-    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Execution Terminal\x1b[0m \x1b[90mv0.2.0\x1b[0m                       \x1b[1;35m│\x1b[0m');
-    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[90mReal-time ANSI stream multiplexer & execution runner\x1b[0m       \x1b[1;35m│\x1b[0m');
+    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Execution Terminal\x1b[0m \x1b[90mv0.3.0\x1b[0m                       \x1b[1;35m│\x1b[0m');
+    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[90mReal-time ANSI stream multiplexer & room broadcaster\x1b[0m       \x1b[1;35m│\x1b[0m');
     term.writeln('\x1b[1;35m╰─────────────────────────────────────────────────────────────╯\x1b[0m');
-    term.writeln('\x1b[90mClick \x1b[1;32m▶ Run\x1b[90m to execute your code snippet in the sandbox.\x1b[0m');
+    term.writeln('\x1b[90mClick \x1b[1;32m▶ Run\x1b[90m to execute code and broadcast output to the room.\x1b[0m');
     term.writeln('');
   }, []);
 
@@ -114,9 +129,12 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
         const term = termRef.current;
         if (!term) return;
         const timeStr = new Date().toLocaleTimeString();
+        const actor = meta.requesterName
+          ? ` \x1b[1;35m· Ran by ${meta.requesterName}${meta.isSelf ? ' (You)' : ''}\x1b[0m`
+          : '';
         const engine = meta.engineLabel ? ` \x1b[90m[${meta.engineLabel}]\x1b[0m` : '';
         term.writeln(
-          `\x1b[90m[${timeStr}]\x1b[0m \x1b[1;34m▶ Running ${meta.language}\x1b[0m \x1b[90m(${meta.jobId})\x1b[0m${engine}`,
+          `\x1b[90m[${timeStr}]\x1b[0m \x1b[1;34m▶ Running ${meta.language}\x1b[0m${actor} \x1b[90m(${meta.jobId})\x1b[0m${engine}`,
         );
         setLineCount((prev) => prev + 1);
       },
@@ -281,7 +299,7 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [panelState]);
+  }, [panelState, runnerBanner]);
 
   return (
     <div className={`terminal-drawer ${panelState}`}>
@@ -345,6 +363,46 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
           </div>
         </div>
       </div>
+
+      {/* Room-Wide Execution Attribution Banner */}
+      {runnerBanner && panelState !== 'collapsed' && (
+        <div className={`runner-banner status-${runnerBanner.status}`}>
+          <div className="runner-banner-left">
+            <span
+              className="runner-avatar-dot"
+              style={{ backgroundColor: runnerBanner.requesterColor }}
+            >
+              {runnerBanner.requesterName.charAt(0).toUpperCase()}
+            </span>
+            <span className="runner-banner-text">
+              Ran by <strong>{runnerBanner.requesterName}</strong>
+              {runnerBanner.isSelf && <span className="runner-you-tag">You</span>}
+            </span>
+            <span className="runner-lang-pill">{runnerBanner.language}</span>
+          </div>
+          <div className="runner-banner-right">
+            <span className="runner-outcome-pill">
+              {runnerBanner.status === 'running'
+                ? 'Streaming output...'
+                : runnerBanner.status === 'timeout'
+                  ? `Timed out (${runnerBanner.durationMs ?? 0}ms)`
+                  : runnerBanner.status === 'error'
+                    ? `Exit ${runnerBanner.exitCode ?? 1} (${runnerBanner.durationMs ?? 0}ms)`
+                    : `Exit 0 (${runnerBanner.durationMs ?? 0}ms)`}
+            </span>
+            {onDismissBanner && (
+              <button
+                type="button"
+                className="runner-banner-dismiss"
+                onClick={onDismissBanner}
+                title="Dismiss notification"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Terminal Canvas Container */}
       <div

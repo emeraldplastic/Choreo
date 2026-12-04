@@ -1,7 +1,7 @@
 // Choreo Gateway Server
 // Hosts:
 //   1. y-websocket sync provider for real-time CRDT collaboration
-//   2. /api/run execution queue endpoint + /ws/exec stdout/stderr WebSocket streaming
+//   2. /api/run execution queue endpoint + /ws/exec room-wide stdout/stderr WebSocket broadcasting
 
 import http from 'node:http';
 import express from 'express';
@@ -45,7 +45,7 @@ app.get('/api/status', async (_req, res) => {
   res.json({
     service: 'choreo-gateway',
     status: 'ok',
-    version: '0.4.0',
+    version: '0.5.0',
     uptime: process.uptime(),
     runnerStatus,
     queue: executionQueue.getStats(),
@@ -71,8 +71,18 @@ app.post('/api/run', async (req, res) => {
     return res.status(400).json({ error: validationError });
   }
 
-  const { language, code, timeoutMs, stdin, roomId, requesterId, stream, async: isAsync } =
-    req.body || {};
+  const {
+    language,
+    code,
+    timeoutMs,
+    stdin,
+    roomId,
+    requesterId,
+    requesterName,
+    requesterColor,
+    stream,
+    async: isAsync,
+  } = req.body || {};
 
   let queued;
   try {
@@ -83,6 +93,8 @@ app.post('/api/run', async (req, res) => {
       stdin,
       roomId: roomId || null,
       requesterId: requesterId || null,
+      requesterName: requesterName || null,
+      requesterColor: requesterColor || null,
     });
   } catch (err) {
     const statusCode = err?.statusCode || 500;
@@ -96,6 +108,7 @@ app.post('/api/run', async (req, res) => {
       jobId: queued.jobId,
       status: queued.status,
       queuePosition: queued.queuePosition,
+      roomId: roomId || null,
       streamPath: '/ws/exec',
     });
   }
@@ -127,11 +140,35 @@ function sendWsJson(ws, payload) {
   }
 }
 
-execWss.on('connection', (ws) => {
-  const activeSubscriptions = new Map();
+execWss.on('connection', (ws, req) => {
+  const activeJobSubscriptions = new Map();
+  const activeRoomSubscriptions = new Map();
+
+  const subscribeToRoom = (roomId) => {
+    if (!roomId || activeRoomSubscriptions.has(roomId)) return;
+    const unsub = executionQueue.subscribeRoom(roomId, (event) => {
+      sendWsJson(ws, event);
+    });
+    if (unsub) {
+      activeRoomSubscriptions.set(roomId, unsub);
+    }
+  };
+
+  const leaveRoom = (roomId) => {
+    const unsub = activeRoomSubscriptions.get(roomId);
+    if (unsub) {
+      unsub();
+      activeRoomSubscriptions.delete(roomId);
+    }
+  };
 
   const subscribeToJob = (jobId) => {
-    if (!jobId || activeSubscriptions.has(jobId)) return;
+    if (!jobId || activeJobSubscriptions.has(jobId)) return;
+    const job = executionQueue.getJob(jobId);
+    // Avoid duplicate delivery when socket is already subscribed to the job's room
+    if (job?.roomId && activeRoomSubscriptions.has(job.roomId)) {
+      return;
+    }
     const unsub = executionQueue.subscribe(jobId, (event) => {
       sendWsJson(ws, event);
     });
@@ -143,10 +180,20 @@ execWss.on('connection', (ws) => {
       });
       return;
     }
-    activeSubscriptions.set(jobId, unsub);
+    activeJobSubscriptions.set(jobId, unsub);
   };
 
-  sendWsJson(ws, { type: 'exec:ready', version: '0.4.0' });
+  const reqUrl = new URL(req.url || '/ws/exec', `http://${req.headers.host || 'localhost'}`);
+  const initialRoomId = reqUrl.searchParams.get('roomId');
+  if (initialRoomId) {
+    subscribeToRoom(initialRoomId);
+  }
+
+  sendWsJson(ws, {
+    type: 'exec:ready',
+    version: '0.5.0',
+    roomId: initialRoomId || null,
+  });
 
   ws.on('message', (raw) => {
     let msg;
@@ -159,6 +206,16 @@ execWss.on('connection', (ws) => {
 
     if (msg.type === 'ping') {
       sendWsJson(ws, { type: 'pong', timestamp: Date.now() });
+      return;
+    }
+
+    if (msg.type === 'joinRoom') {
+      subscribeToRoom(msg.roomId);
+      return;
+    }
+
+    if (msg.type === 'leaveRoom') {
+      leaveRoom(msg.roomId);
       return;
     }
 
@@ -181,6 +238,8 @@ execWss.on('connection', (ws) => {
           stdin: msg.stdin,
           roomId: msg.roomId || null,
           requesterId: msg.requesterId || null,
+          requesterName: msg.requesterName || null,
+          requesterColor: msg.requesterColor || null,
         });
         subscribeToJob(queued.jobId);
       } catch (err) {
@@ -193,10 +252,15 @@ execWss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    for (const unsub of activeSubscriptions.values()) {
+    for (const unsub of activeJobSubscriptions.values()) {
       unsub();
     }
-    activeSubscriptions.clear();
+    activeJobSubscriptions.clear();
+
+    for (const unsub of activeRoomSubscriptions.values()) {
+      unsub();
+    }
+    activeRoomSubscriptions.clear();
   });
 });
 

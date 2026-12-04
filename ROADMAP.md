@@ -40,7 +40,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 * [x] **Contribution 7 (`feat: execution request gateway & websocket streaming`)**:
   - Create `/api/run` endpoint on gateway server that queues execution tasks to the runner.
   - Stream stdout and stderr chunks through WebSocket back to the requester.
-* [ ] **Contribution 8 (`feat: room-wide execution broadcast`)**:
+* [x] **Contribution 8 (`feat: room-wide execution broadcast`)**:
   - Broadcast execution trigger events and live stdout stream to all peers currently active in the same room.
   - Display "Ran by User X" notification banner in the output panel.
 

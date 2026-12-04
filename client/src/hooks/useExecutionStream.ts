@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TerminalPanelRef } from '../components/TerminalPanel';
+import type { RunnerBannerInfo, TerminalPanelRef } from '../components/TerminalPanel';
+
+interface UseExecutionStreamOptions {
+  roomId: string;
+  userName: string;
+  userColor: string;
+  clientId: number | null;
+}
 
 interface ExecuteOptions {
   language: 'javascript' | 'python';
   code: string;
-  roomId?: string;
-  requesterId?: string;
 }
 
 interface ExecStreamEvent {
   type: string;
   jobId?: string;
+  roomId?: string;
+  requesterId?: string;
+  requesterName?: string;
+  requesterColor?: string;
   language?: string;
   chunk?: string;
   error?: string;
@@ -25,27 +34,119 @@ interface ExecStreamEvent {
   };
 }
 
-function getExecWsUrl(): string {
+function getExecWsUrl(roomId: string): string {
   const base =
     import.meta.env.VITE_EXEC_WS_URL ||
     `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/exec`;
-  return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}roomId=${encodeURIComponent(roomId)}`;
 }
 
-export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef | null>) {
+export function useExecutionStream(
+  terminalRef: React.RefObject<TerminalPanelRef | null>,
+  { roomId, userName, userColor, clientId }: UseExecutionStreamOptions,
+) {
   const [isRunning, setIsRunning] = useState(false);
+  const [runnerBanner, setRunnerBanner] = useState<RunnerBannerInfo | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const activeJobRef = useRef<string | null>(null);
-  const startedJobRef = useRef<boolean>(false);
+  const startedJobsRef = useRef<Set<string>>(new Set());
+  const localRequesterId = clientId ? String(clientId) : userName;
+  const localRequesterIdRef = useRef(localRequesterId);
+  localRequesterIdRef.current = localRequesterId;
 
-  const ensureSocket = useCallback((): Promise<WebSocket> => {
+  const handleStreamEvent = useCallback(
+    (msg: ExecStreamEvent) => {
+      if (!msg.jobId) return;
+
+      const requesterName = msg.requesterName || 'Collaborator';
+      const requesterColor = msg.requesterColor || '#58a6ff';
+      const isSelf = msg.requesterId === localRequesterIdRef.current;
+
+      if (msg.type === 'exec:queued') {
+        setIsRunning(true);
+        setRunnerBanner({
+          jobId: msg.jobId,
+          requesterName,
+          requesterColor,
+          language: msg.language || 'code',
+          status: 'running',
+          isSelf,
+        });
+      } else if (msg.type === 'exec:started') {
+        setIsRunning(true);
+        if (!startedJobsRef.current.has(msg.jobId)) {
+          startedJobsRef.current.add(msg.jobId);
+          setRunnerBanner({
+            jobId: msg.jobId,
+            requesterName,
+            requesterColor,
+            language: msg.language || 'code',
+            status: 'running',
+            isSelf,
+          });
+          terminalRef.current?.startStream({
+            jobId: msg.jobId,
+            language: msg.language || 'code',
+            engineLabel: 'room-broadcast',
+            requesterName,
+            isSelf,
+          });
+        }
+      } else if (msg.type === 'exec:stdout') {
+        if (msg.chunk) {
+          terminalRef.current?.appendStreamChunk('stdout', msg.chunk);
+        }
+      } else if (msg.type === 'exec:stderr') {
+        if (msg.chunk) {
+          terminalRef.current?.appendStreamChunk('stderr', msg.chunk);
+        }
+      } else if (msg.type === 'exec:done' && msg.result) {
+        terminalRef.current?.finishStream({
+          status: msg.result.status,
+          exitCode: msg.result.exitCode,
+          durationMs: msg.result.durationMs,
+          memoryPeakMb: msg.result.metrics?.memoryPeakMb,
+          engine: msg.result.engine,
+        });
+        setRunnerBanner((prev) =>
+          prev && prev.jobId === msg.jobId
+            ? {
+                ...prev,
+                status: msg.result!.status,
+                durationMs: msg.result!.durationMs,
+                exitCode: msg.result!.exitCode,
+              }
+            : prev,
+        );
+        startedJobsRef.current.delete(msg.jobId);
+        setIsRunning(false);
+      } else if (msg.type === 'exec:error') {
+        terminalRef.current?.finishStream({
+          status: 'error',
+          exitCode: 1,
+          durationMs: 0,
+          error: msg.error || 'Execution stream error',
+        });
+        setRunnerBanner((prev) =>
+          prev && prev.jobId === msg.jobId
+            ? { ...prev, status: 'error', exitCode: 1, durationMs: 0 }
+            : prev,
+        );
+        startedJobsRef.current.delete(msg.jobId);
+        setIsRunning(false);
+      }
+    },
+    [terminalRef],
+  );
+
+  const connectRoomSocket = useCallback((): Promise<WebSocket> => {
     const existing = wsRef.current;
     if (existing && existing.readyState === WebSocket.OPEN) {
       return Promise.resolve(existing);
     }
 
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(getExecWsUrl());
+      const ws = new WebSocket(getExecWsUrl(roomId));
       wsRef.current = ws;
 
       const timeout = setTimeout(() => {
@@ -55,6 +156,7 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
 
       ws.onopen = () => {
         clearTimeout(timeout);
+        ws.send(JSON.stringify({ type: 'joinRoom', roomId }));
         resolve(ws);
       };
 
@@ -64,49 +166,11 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
       };
 
       ws.onmessage = (event) => {
-        let msg: ExecStreamEvent;
         try {
-          msg = JSON.parse(String(event.data));
+          const msg = JSON.parse(String(event.data)) as ExecStreamEvent;
+          handleStreamEvent(msg);
         } catch {
-          return;
-        }
-
-        if (!msg.jobId || msg.jobId !== activeJobRef.current) return;
-
-        if (msg.type === 'exec:started' && !startedJobRef.current) {
-          startedJobRef.current = true;
-          terminalRef.current?.startStream({
-            jobId: msg.jobId,
-            language: msg.language || 'code',
-            engineLabel: 'gateway-stream',
-          });
-        } else if (msg.type === 'exec:stdout') {
-          if (msg.chunk) {
-            terminalRef.current?.appendStreamChunk('stdout', msg.chunk);
-          }
-        } else if (msg.type === 'exec:stderr') {
-          if (msg.chunk) {
-            terminalRef.current?.appendStreamChunk('stderr', msg.chunk);
-          }
-        } else if (msg.type === 'exec:done' && msg.result) {
-          terminalRef.current?.finishStream({
-            status: msg.result.status,
-            exitCode: msg.result.exitCode,
-            durationMs: msg.result.durationMs,
-            memoryPeakMb: msg.result.metrics?.memoryPeakMb,
-            engine: msg.result.engine,
-          });
-          activeJobRef.current = null;
-          setIsRunning(false);
-        } else if (msg.type === 'exec:error') {
-          terminalRef.current?.finishStream({
-            status: 'error',
-            exitCode: 1,
-            durationMs: 0,
-            error: msg.error || 'Execution stream error',
-          });
-          activeJobRef.current = null;
-          setIsRunning(false);
+          // ignore malformed messages
         }
       };
 
@@ -116,25 +180,50 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
         }
       };
     });
-  }, [terminalRef]);
+  }, [handleStreamEvent, roomId]);
 
+  // Connect proactively on room entry so passive peers receive room broadcasts live
   useEffect(() => {
+    void connectRoomSocket().catch(() => {
+      // Gateway may be offline during standalone frontend dev
+    });
+
     return () => {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, []);
+  }, [connectRoomSocket]);
 
   const runLocalFallback = useCallback(
     (code: string, language: 'javascript' | 'python') => {
+      const fallbackJobId = 'local-eval';
+      setRunnerBanner({
+        jobId: fallbackJobId,
+        requesterName: userName,
+        requesterColor: userColor,
+        language,
+        status: 'running',
+        isSelf: true,
+      });
+
       if (language !== 'javascript') {
         terminalRef.current?.printRunOutput({
           status: 'error',
           duration: 0,
           logs: [],
           error: 'Gateway unavailable: Python execution requires the Choreo server & runner daemon.',
+        });
+        setRunnerBanner({
+          jobId: fallbackJobId,
+          requesterName: userName,
+          requesterColor: userColor,
+          language,
+          status: 'error',
+          durationMs: 0,
+          exitCode: 1,
+          isSelf: true,
         });
         setIsRunning(false);
         return;
@@ -151,33 +240,54 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
       try {
         const fn = new Function('console', code);
         fn(fakeConsole);
+        const duration = Math.round(performance.now() - startTime);
         terminalRef.current?.printRunOutput({
           status: 'success',
-          duration: Math.round(performance.now() - startTime),
+          duration,
           logs,
         });
+        setRunnerBanner({
+          jobId: fallbackJobId,
+          requesterName: userName,
+          requesterColor: userColor,
+          language,
+          status: 'success',
+          durationMs: duration,
+          exitCode: 0,
+          isSelf: true,
+        });
       } catch (err) {
+        const duration = Math.round(performance.now() - startTime);
         terminalRef.current?.printRunOutput({
           status: 'error',
-          duration: Math.round(performance.now() - startTime),
+          duration,
           logs,
           error: err instanceof Error ? err.message : String(err),
+        });
+        setRunnerBanner({
+          jobId: fallbackJobId,
+          requesterName: userName,
+          requesterColor: userColor,
+          language,
+          status: 'error',
+          durationMs: duration,
+          exitCode: 1,
+          isSelf: true,
         });
       } finally {
         setIsRunning(false);
       }
     },
-    [terminalRef],
+    [terminalRef, userColor, userName],
   );
 
   const execute = useCallback(
-    async ({ language, code, roomId, requesterId }: ExecuteOptions) => {
+    async ({ language, code }: ExecuteOptions) => {
       if (isRunning) return;
       setIsRunning(true);
-      startedJobRef.current = false;
 
       try {
-        const ws = await ensureSocket();
+        await connectRoomSocket();
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -185,7 +295,9 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
             language,
             code,
             roomId,
-            requesterId,
+            requesterId: localRequesterId,
+            requesterName: userName,
+            requesterColor: userColor,
             stream: true,
           }),
         });
@@ -193,20 +305,22 @@ export function useExecutionStream(terminalRef: React.RefObject<TerminalPanelRef
         if (!res.ok) {
           throw new Error(`Gateway returned HTTP ${res.status}`);
         }
-
-        const data = (await res.json()) as { jobId: string };
-        activeJobRef.current = data.jobId;
-        ws.send(JSON.stringify({ type: 'subscribe', jobId: data.jobId }));
       } catch {
         // Fallback to local browser JS evaluation when gateway/runner stack is offline
         runLocalFallback(code, language);
       }
     },
-    [ensureSocket, isRunning, runLocalFallback],
+    [connectRoomSocket, isRunning, localRequesterId, roomId, runLocalFallback, userColor, userName],
   );
+
+  const dismissBanner = useCallback(() => {
+    setRunnerBanner(null);
+  }, []);
 
   return {
     isRunning,
+    runnerBanner,
+    dismissBanner,
     execute,
   };
 }

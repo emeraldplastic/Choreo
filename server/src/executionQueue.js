@@ -57,12 +57,22 @@ export class ExecutionQueue {
     this.activeCount = 0;
     this.jobs = new Map();
     this.subscribers = new Map();
+    this.roomSubscribers = new Map();
   }
 
   /**
    * Enqueues a new execution task and returns job metadata + completion promise.
    */
-  enqueue({ language, code, timeoutMs, stdin = '', roomId = null, requesterId = null }) {
+  enqueue({
+    language,
+    code,
+    timeoutMs,
+    stdin = '',
+    roomId = null,
+    requesterId = null,
+    requesterName = null,
+    requesterColor = null,
+  }) {
     if (this.pending.length >= this.maxQueueSize) {
       const err = new Error('Execution queue is full; please retry shortly');
       err.statusCode = 429;
@@ -79,6 +89,8 @@ export class ExecutionQueue {
       stdin,
       roomId,
       requesterId,
+      requesterName: requesterName || requesterId || 'Anonymous',
+      requesterColor: requesterColor || '#58a6ff',
       status: 'queued',
       queuedAt: now,
       startedAt: null,
@@ -103,7 +115,9 @@ export class ExecutionQueue {
       jobId,
       language,
       roomId,
-      requesterId,
+      requesterId: job.requesterId,
+      requesterName: job.requesterName,
+      requesterColor: job.requesterColor,
       queuePosition,
       timestamp: now,
     });
@@ -150,6 +164,36 @@ export class ExecutionQueue {
     };
   }
 
+  /**
+   * Subscribes a listener to all execution broadcasts for a given collaboration room.
+   * Replays buffered events for any currently active (queued/running) jobs in that room.
+   */
+  subscribeRoom(roomId, listener) {
+    if (!roomId) return null;
+
+    for (const job of this.jobs.values()) {
+      if (job.roomId === roomId && (job.status === 'queued' || job.status === 'running')) {
+        for (const event of job.events) {
+          listener(event);
+        }
+      }
+    }
+
+    let listeners = this.roomSubscribers.get(roomId);
+    if (!listeners) {
+      listeners = new Set();
+      this.roomSubscribers.set(roomId, listeners);
+    }
+    listeners.add(listener);
+
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        this.roomSubscribers.delete(roomId);
+      }
+    };
+  }
+
   getJob(jobId) {
     const job = this.jobs.get(jobId);
     if (!job) return null;
@@ -158,6 +202,8 @@ export class ExecutionQueue {
       language: job.language,
       roomId: job.roomId,
       requesterId: job.requesterId,
+      requesterName: job.requesterName,
+      requesterColor: job.requesterColor,
       status: job.status,
       queuedAt: job.queuedAt,
       startedAt: job.startedAt,
@@ -175,6 +221,16 @@ export class ExecutionQueue {
       maxConcurrent: this.maxConcurrent,
       maxQueueSize: this.maxQueueSize,
       trackedJobs: this.jobs.size,
+      subscribedRooms: this.roomSubscribers.size,
+    };
+  }
+
+  #buildActorMeta(job) {
+    return {
+      roomId: job.roomId,
+      requesterId: job.requesterId,
+      requesterName: job.requesterName,
+      requesterColor: job.requesterColor,
     };
   }
 
@@ -188,6 +244,15 @@ export class ExecutionQueue {
     if (listeners) {
       for (const listener of listeners) {
         listener(event);
+      }
+    }
+
+    if (job?.roomId) {
+      const roomListeners = this.roomSubscribers.get(job.roomId);
+      if (roomListeners) {
+        for (const listener of roomListeners) {
+          listener(event);
+        }
       }
     }
   }
@@ -207,6 +272,7 @@ export class ExecutionQueue {
     job.status = 'running';
     job.startedAt = Date.now();
     const queueWaitMs = job.startedAt - job.queuedAt;
+    const actorMeta = this.#buildActorMeta(job);
 
     try {
       const response = await this.fetchImpl(`${this.runnerUrl}/execute/stream`, {
@@ -247,6 +313,7 @@ export class ExecutionQueue {
               queueWaitMs,
               timeoutMs: runnerEvent.timeoutMs,
               timestamp: runnerEvent.timestamp || Date.now(),
+              ...actorMeta,
             });
           } else if (runnerEvent.type === 'stdout' || runnerEvent.type === 'stderr') {
             this.#emit(job.jobId, {
@@ -254,9 +321,15 @@ export class ExecutionQueue {
               jobId: job.jobId,
               chunk: runnerEvent.chunk,
               timestamp: runnerEvent.timestamp || Date.now(),
+              ...actorMeta,
             });
           } else if (runnerEvent.type === 'done') {
-            finalResult = { ...runnerEvent.result, jobId: job.jobId, queueWaitMs };
+            finalResult = {
+              ...runnerEvent.result,
+              jobId: job.jobId,
+              queueWaitMs,
+              ...actorMeta,
+            };
           } else if (runnerEvent.type === 'error') {
             throw new Error(runnerEvent.error || 'Runner streaming failure');
           }
@@ -275,12 +348,13 @@ export class ExecutionQueue {
           jobId: job.jobId,
           result: finalResult,
           timestamp: job.finishedAt,
+          ...actorMeta,
         });
 
         resolveDone(finalResult);
       } else {
         const result = await response.json();
-        const enriched = { ...result, jobId: job.jobId, queueWaitMs };
+        const enriched = { ...result, jobId: job.jobId, queueWaitMs, ...actorMeta };
         job.result = enriched;
         job.finishedAt = Date.now();
         job.status = enriched.status === 'timeout' ? 'timeout' : 'completed';
@@ -291,6 +365,7 @@ export class ExecutionQueue {
           language: job.language,
           queueWaitMs,
           timestamp: job.startedAt,
+          ...actorMeta,
         });
         if (enriched.stdout) {
           this.#emit(job.jobId, {
@@ -298,6 +373,7 @@ export class ExecutionQueue {
             jobId: job.jobId,
             chunk: enriched.stdout,
             timestamp: job.finishedAt,
+            ...actorMeta,
           });
         }
         if (enriched.stderr) {
@@ -306,6 +382,7 @@ export class ExecutionQueue {
             jobId: job.jobId,
             chunk: enriched.stderr,
             timestamp: job.finishedAt,
+            ...actorMeta,
           });
         }
         this.#emit(job.jobId, {
@@ -313,6 +390,7 @@ export class ExecutionQueue {
           jobId: job.jobId,
           result: enriched,
           timestamp: job.finishedAt,
+          ...actorMeta,
         });
 
         resolveDone(enriched);
@@ -329,6 +407,7 @@ export class ExecutionQueue {
         error: message,
         queueWaitMs,
         timestamp: job.finishedAt,
+        ...actorMeta,
       });
 
       rejectDone(err);
