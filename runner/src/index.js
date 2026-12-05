@@ -1,6 +1,7 @@
 // Choreo Execution Runner Daemon
-// Enforces Docker sandboxing, wall-clock execution watchdogs, streaming NDJSON output,
-// and exit-code / memory telemetry:
+// Enforces Docker sandboxing, pre-warmed container worker pool, wall-clock execution watchdogs,
+// streaming NDJSON output, and exit-code / memory telemetry:
+//   - Pre-warmed pool: eliminates cold docker run latency (<150ms per execution)
 //   - Memory cap: 128MB (--memory=128m)
 //   - CPU quota: 0.5 cores (--cpus=0.5)
 //   - Network isolated: (--network none)
@@ -10,7 +11,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CONFIG } from './config.js';
-import { executeInSandbox, checkDockerAvailable } from './dockerSandbox.js';
+import { executeInSandbox, checkDockerAvailable, defaultContainerPool } from './dockerSandbox.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
 import { normalizeTimeoutMs } from './watchdog.js';
 
@@ -61,7 +62,7 @@ app.get('/health', async (_req, res) => {
   res.json({
     service: 'choreo-runner',
     status: 'ok',
-    version: '0.5.0',
+    version: '0.6.0',
     dockerAvailable: docker,
     supportedLanguages: Object.keys(SUPPORTED_LANGUAGES),
     resourceLimits: CONFIG.RESOURCE_LIMITS,
@@ -70,6 +71,7 @@ app.get('/health', async (_req, res) => {
       defaultMs: CONFIG.DEFAULT_TIMEOUT_MS,
       maxMs: CONFIG.MAX_TIMEOUT_MS,
     },
+    pool: defaultContainerPool.getStats(),
     streaming: true,
     uptimeSeconds: Math.floor(process.uptime()),
     activeJobs: metrics.activeJobs,
@@ -82,6 +84,7 @@ app.get('/metrics', (_req, res) => {
   res.json({
     ...metrics,
     averageDurationMs: completedJobs > 0 ? Math.round(metrics.totalDurationMs / completedJobs) : 0,
+    pool: defaultContainerPool.getStats(),
     uptimeMs: Date.now() - metrics.startTime,
   });
 });
@@ -190,8 +193,8 @@ app.post('/execute/stream', async (req, res) => {
   }
 });
 
-// ── Start HTTP Server ───────────────────────────────────────
-app.listen(CONFIG.PORT, CONFIG.HOST, async () => {
+// ── Start HTTP Server & Pre-warm Worker Pool ────────────────
+const server = app.listen(CONFIG.PORT, CONFIG.HOST, async () => {
   const docker = await checkDockerAvailable();
   console.log(`[choreo-runner] daemon running on http://${CONFIG.HOST}:${CONFIG.PORT}`);
   console.log(
@@ -200,6 +203,22 @@ app.listen(CONFIG.PORT, CONFIG.HOST, async () => {
   console.log(
     `[choreo-runner] constraints: memory=${CONFIG.RESOURCE_LIMITS.MEMORY}, cpus=${CONFIG.RESOURCE_LIMITS.CPUS}, network=${CONFIG.RESOURCE_LIMITS.NETWORK}, pids=${CONFIG.RESOURCE_LIMITS.PIDS_LIMIT}, timeout=${CONFIG.DEFAULT_TIMEOUT_MS}ms`,
   );
+
+  if (docker && defaultContainerPool.enabled) {
+    await defaultContainerPool.warmupAll();
+    const stats = defaultContainerPool.getStats();
+    console.log(
+      `[choreo-runner] pre-warmed worker pool ready: ${stats.totalIdle} idle containers (${JSON.stringify(stats.idleByLanguage)})`,
+    );
+  }
 });
+
+async function handleShutdown() {
+  await defaultContainerPool.shutdown();
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGINT', () => void handleShutdown());
+process.on('SIGTERM', () => void handleShutdown());
 
 export default app;

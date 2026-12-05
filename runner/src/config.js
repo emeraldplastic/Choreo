@@ -7,6 +7,12 @@ export const CONFIG = {
   STATS_POLL_INTERVAL_MS: 150,
   DOCKER_STOP_GRACE_MS: 1000,
   MAX_BUFFER_BYTES: 1024 * 1024, // 1MB buffer limit
+  POOL: {
+    ENABLED: process.env.RUNNER_POOL_ENABLED !== 'false',
+    SIZE_PER_LANGUAGE: Math.max(0, Number(process.env.RUNNER_POOL_SIZE) || 2),
+    MAX_USES_PER_WORKER: Math.max(1, Number(process.env.RUNNER_MAX_USES) || 25),
+    WARMUP_TIMEOUT_MS: 15000,
+  },
   RESOURCE_LIMITS: {
     MEMORY: '128m',
     MEMORY_SWAP: '128m',

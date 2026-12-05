@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG } from '../src/config.js';
+import {
+  ContainerPool,
+  buildWarmExecArgs,
+  buildWarmWorkerArgs,
+} from '../src/containerPool.js';
 import { buildDockerArgs, executeInSandbox } from '../src/dockerSandbox.js';
 import {
   classifyExecutionOutcome,
@@ -144,4 +149,60 @@ test('executeInSandbox streams stdout and stderr chunks in real time', async () 
   assert.equal(result.status, 'success');
   assert.match(stdoutChunks.join(''), /chunk-1/);
   assert.match(stderrChunks.join(''), /err-1/);
+});
+
+test('buildWarmWorkerArgs and buildWarmExecArgs configure isolated warm containers', () => {
+  const workerArgs = buildWarmWorkerArgs({
+    workerName: 'choreo-warm-javascript-1234',
+    langConfig: { image: 'node:20-alpine', fileExtension: 'js', fileName: 'main.js' },
+  });
+
+  assert.ok(workerArgs.includes('-d'));
+  assert.ok(workerArgs.includes('--memory=128m'));
+  assert.ok(workerArgs.includes('--network=none'));
+  assert.ok(workerArgs.includes('--pids-limit=64'));
+  assert.ok(workerArgs.includes('choreo-warm-javascript-1234'));
+
+  const execArgs = buildWarmExecArgs({
+    workerName: 'choreo-warm-javascript-1234',
+    workDir: '/tmp/job-abc',
+    langConfig: { fileExtension: 'js', fileName: 'main.js' },
+  });
+
+  assert.deepEqual(execArgs, [
+    'exec',
+    '-i',
+    'choreo-warm-javascript-1234',
+    'sh',
+    '-c',
+    'node "/tmp/job-abc/main.js"',
+  ]);
+});
+
+test('ContainerPool warms idle workers, serves O(1) hits, and destroys tainted workers', async () => {
+  const removed = [];
+  const pool = new ContainerPool({
+    sizePerLanguage: 1,
+    maxUsesPerWorker: 3,
+    languages: {
+      javascript: { image: 'node:20-alpine', fileExtension: 'js', fileName: 'main.js' },
+    },
+    runDockerCmd: async () => ({ exitCode: 0, stdout: 'cid', stderr: '' }),
+    removeContainer: async (name) => {
+      removed.push(name);
+    },
+  });
+
+  await pool.warmupAll();
+  assert.equal(pool.getStats().totalIdle, 1);
+
+  const worker = pool.acquire('javascript');
+  assert.ok(worker);
+  assert.equal(pool.getStats().poolHits, 1);
+
+  await pool.release(worker, { tainted: true, workDir: '/tmp/job-1' });
+  assert.ok(removed.includes(worker.containerName));
+  assert.equal(pool.getStats().workersTainted, 1);
+
+  await pool.shutdown();
 });

@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG } from './config.js';
+import { ContainerPool, buildWarmExecArgs } from './containerPool.js';
 import { getLanguageConfig } from './languages.js';
 import {
   classifyExecutionOutcome,
@@ -14,6 +15,8 @@ import {
 } from './watchdog.js';
 
 let isDockerAvailableCache = null;
+
+export const defaultContainerPool = new ContainerPool();
 
 /**
  * Check if the Docker CLI and daemon are accessible.
@@ -80,8 +83,8 @@ export function buildDockerArgs({ hostDir, langConfig, containerName = null, aut
 }
 
 /**
- * Executes a code snippet inside an ephemeral Docker container sandbox.
- * Falls back to local process execution if Docker daemon is not active.
+ * Executes a code snippet using a pre-warmed Docker worker when available,
+ * falling back to ephemeral `docker run` or local process fallback.
  */
 export async function executeInSandbox({
   language,
@@ -90,19 +93,70 @@ export async function executeInSandbox({
   stdin = '',
   onStdout = null,
   onStderr = null,
+  pool = defaultContainerPool,
 }) {
   const langConfig = getLanguageConfig(language);
   const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs);
   const startTime = performance.now();
 
-  // Create isolated temp directory for mounting
+  const dockerAvailable = await checkDockerAvailable();
+
+  if (dockerAvailable) {
+    const warmWorker = pool?.acquire(language) ?? null;
+    if (warmWorker) {
+      const workDir = `/tmp/job-${randomUUID().slice(0, 8)}`;
+      let tainted = false;
+      try {
+        await pool.stageJobFiles({
+          worker: warmWorker,
+          workDir,
+          fileName: langConfig.fileName,
+          code,
+        });
+
+        const acquireMs = Math.round(performance.now() - startTime);
+        const result = await spawnAndMonitor({
+          command: 'docker',
+          args: buildWarmExecArgs({
+            workerName: warmWorker.containerName,
+            workDir,
+            langConfig,
+          }),
+          stdin,
+          timeoutMs: effectiveTimeoutMs,
+          startTime,
+          containerName: warmWorker.containerName,
+          sandboxed: true,
+          engine: 'docker-warm-pool',
+          onStdout,
+          onStderr,
+          extraFields: {
+            poolHit: true,
+            acquireMs,
+            workerId: warmWorker.id,
+            resourceLimits: CONFIG.RESOURCE_LIMITS,
+          },
+        });
+
+        if (result.status === 'timeout' || result.oomKilled || result.exitReason === 'spawn_error') {
+          tainted = true;
+        }
+        return result;
+      } catch {
+        // If staging into the warm worker failed, taint it and fall through to cold run
+        tainted = true;
+      } finally {
+        await pool.release(warmWorker, { tainted, workDir });
+      }
+    }
+  }
+
+  // Cold-start ephemeral directory path (Docker cold run or local process fallback)
   const tempDir = await mkdtemp(join(tmpdir(), 'choreo-sandbox-'));
   const sourceFilePath = join(tempDir, langConfig.fileName);
 
   try {
     await writeFile(sourceFilePath, code, 'utf8');
-
-    const dockerAvailable = await checkDockerAvailable();
 
     if (dockerAvailable) {
       const containerName = `choreo-sbx-${randomUUID().slice(0, 12)}`;
@@ -123,7 +177,10 @@ export async function executeInSandbox({
           engine: 'docker',
           onStdout,
           onStderr,
-          extraFields: { resourceLimits: CONFIG.RESOURCE_LIMITS },
+          extraFields: {
+            poolHit: false,
+            resourceLimits: CONFIG.RESOURCE_LIMITS,
+          },
         });
       } finally {
         await forceRemoveContainer(containerName);
@@ -143,6 +200,7 @@ export async function executeInSandbox({
       onStdout,
       onStderr,
       extraFields: {
+        poolHit: false,
         warning: 'Docker daemon was not detected; executed in local process fallback.',
       },
     });

@@ -49,7 +49,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 ## 🗓️ Month 2: Performance, Multi-Language & Advanced Features (Weeks 5–8)
 
 ### 📌 Week 5: Pre-Warmed Container Pool (Latency Optimization)
-* [ ] **Contribution 9 (`perf: pre-warmed container worker pool`)**:
+* [x] **Contribution 9 (`perf: pre-warmed container worker pool`)**:
   - Replace on-demand `docker run` cold starts with a pre-warmed warm pool of idle containers.
   - Drop cold-start latency from ~1.5s to <150ms per run.
 * [ ] **Contribution 10 (`test: unit & integration test suite for runner pool`)**:
