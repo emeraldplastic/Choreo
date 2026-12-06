@@ -181,6 +181,12 @@ export class ContainerPool {
         return null;
       }
 
+      const idleList = this.idleByLang.get(language);
+      if (!idleList || idleList.length >= this.sizePerLanguage) {
+        await this.removeContainer(workerName).catch(() => {});
+        return null;
+      }
+
       const worker = {
         id: workerName,
         containerName: workerName,
@@ -189,12 +195,13 @@ export class ContainerPool {
         createdAt: Date.now(),
       };
 
-      const idleList = this.idleByLang.get(language);
-      if (idleList) {
-        idleList.push(worker);
-      }
+      idleList.push(worker);
       this.stats.workersCreated += 1;
       return worker;
+    } catch {
+      this.stats.warmupFailures += 1;
+      await this.removeContainer(workerName).catch(() => {});
+      return null;
     } finally {
       this.warmingCounts.set(
         language,
@@ -244,27 +251,45 @@ export class ContainerPool {
 
   /**
    * Cleans up the per-job temporary directory inside a warm worker.
+   * Returns true if cleanup succeeded cleanly; false indicates the worker should be tainted.
    */
   async cleanupJobFiles({ worker, workDir }) {
-    await this.runDockerCmd(
-      ['exec', worker.containerName, 'rm', '-rf', workDir],
-      { timeoutMs: 2000 },
-    ).catch(() => {});
+    try {
+      const res = await this.runDockerCmd(
+        ['exec', worker.containerName, 'rm', '-rf', workDir],
+        { timeoutMs: 2000 },
+      );
+      return res.exitCode === 0;
+    } catch {
+      return false;
+    }
   }
 
   /**
-   * Returns a worker to the idle pool, or recycles/destroys it if tainted or over maxUses.
+   * Returns a worker to the idle pool, or recycles/destroys it if tainted,
+   * dirty on cleanup, over maxUses, or exceeding pool capacity.
    */
   async release(worker, { tainted = false, workDir = null } = {}) {
-    if (!worker) return;
+    if (!worker || !this.inUse.has(worker)) return;
     this.inUse.delete(worker);
     worker.uses += 1;
 
+    let cleanupHealthy = true;
+    if (!tainted && !this.shuttingDown && workDir) {
+      cleanupHealthy = await this.cleanupJobFiles({ worker, workDir });
+    }
+
+    const isTainted = tainted || !cleanupHealthy;
+    const idleList = this.idleByLang.get(worker.language);
+    const overCapacity = !idleList || idleList.length >= this.sizePerLanguage;
     const shouldDestroy =
-      tainted || this.shuttingDown || worker.uses >= this.maxUsesPerWorker;
+      isTainted ||
+      this.shuttingDown ||
+      worker.uses >= this.maxUsesPerWorker ||
+      overCapacity;
 
     if (shouldDestroy) {
-      if (tainted) this.stats.workersTainted += 1;
+      if (isTainted) this.stats.workersTainted += 1;
       else this.stats.workersRecycled += 1;
 
       await this.removeContainer(worker.containerName).catch(() => {});
@@ -274,14 +299,7 @@ export class ContainerPool {
       return;
     }
 
-    if (workDir) {
-      await this.cleanupJobFiles({ worker, workDir });
-    }
-
-    const idleList = this.idleByLang.get(worker.language);
-    if (idleList) {
-      idleList.push(worker);
-    }
+    idleList.push(worker);
   }
 
   /**
@@ -315,6 +333,7 @@ export class ContainerPool {
       maxUsesPerWorker: this.maxUsesPerWorker,
       totalIdle,
       inUse: this.inUse.size,
+      totalTracked: totalIdle + this.inUse.size,
       idleByLanguage,
       ...this.stats,
     };

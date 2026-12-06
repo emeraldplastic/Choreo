@@ -52,7 +52,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 * [x] **Contribution 9 (`perf: pre-warmed container worker pool`)**:
   - Replace on-demand `docker run` cold starts with a pre-warmed warm pool of idle containers.
   - Drop cold-start latency from ~1.5s to <150ms per run.
-* [ ] **Contribution 10 (`test: unit & integration test suite for runner pool`)**:
+* [x] **Contribution 10 (`test: unit & integration test suite for runner pool`)**:
   - Add test harness verifying container recycling, memory leakage prevention, and pool recovery under load.
 
 ---
