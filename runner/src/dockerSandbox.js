@@ -42,7 +42,7 @@ export async function checkDockerAvailable() {
  *  - CPU quota: 0.5 cores
  *  - Network: none
  *  - PIDs limit: 64
- *  - Read-only root filesystem
+ *  - Read-only root filesystem (plus executable /run/choreo tmpfs for compiled binaries)
  */
 export function buildDockerArgs({ hostDir, langConfig, containerName = null, autoRemove = true }) {
   const { MEMORY, MEMORY_SWAP, CPUS, PIDS_LIMIT, NETWORK, READ_ONLY } =
@@ -69,6 +69,9 @@ export function buildDockerArgs({ hostDir, langConfig, containerName = null, aut
   if (READ_ONLY) {
     args.push('--read-only');
     args.push('--tmpfs', '/tmp:rw,noexec,nosuid,size=16m');
+    if (langConfig.compiled) {
+      args.push('--tmpfs', '/run/choreo:rw,exec,nosuid,size=32m');
+    }
   }
 
   // Mount code directory as read-only volume inside /workspace
@@ -80,6 +83,87 @@ export function buildDockerArgs({ hostDir, langConfig, containerName = null, aut
   args.push(...langConfig.command);
 
   return args;
+}
+
+/**
+ * Runs a two-phase compile-then-execute pipeline using a provided process launcher.
+ * Returns structured compile diagnostics on failure without invoking phase 2.
+ */
+export async function runTwoPhaseCompiled({
+  compileCmd,
+  compileArgs,
+  runCmd,
+  runArgs,
+  stdin = '',
+  compileTimeoutMs = CONFIG.COMPILE_TIMEOUT_MS,
+  executeTimeoutMs = CONFIG.DEFAULT_TIMEOUT_MS,
+  onStdout = null,
+  onStderr = null,
+  runStep = spawnAndMonitor,
+  sandboxed = false,
+  engine = 'local-process-fallback',
+  extraFields = {},
+}) {
+  const compileResult = await runStep({
+    command: compileCmd,
+    args: compileArgs,
+    stdin: '',
+    timeoutMs: compileTimeoutMs,
+    startTime: performance.now(),
+    containerName: null,
+    sandboxed,
+    engine,
+    onStdout: null,
+    onStderr,
+    extraFields,
+  });
+
+  if (compileResult.status !== 'success') {
+    return {
+      ...compileResult,
+      phase: 'compile',
+      exitReason:
+        compileResult.status === 'timeout'
+          ? 'compile_timeout'
+          : compileResult.exitReason === 'spawn_error'
+            ? 'spawn_error'
+            : 'compile_error',
+      compileMs: compileResult.durationMs,
+      executeMs: 0,
+    };
+  }
+
+  const execResult = await runStep({
+    command: runCmd,
+    args: runArgs,
+    stdin,
+    timeoutMs: executeTimeoutMs,
+    startTime: performance.now(),
+    containerName: null,
+    sandboxed,
+    engine,
+    onStdout,
+    onStderr,
+    extraFields,
+  });
+
+  const compileMs = compileResult.durationMs;
+  const executeMs = execResult.durationMs;
+  const totalDurationMs = compileMs + executeMs;
+
+  return {
+    ...execResult,
+    phase: 'execute',
+    compileMs,
+    executeMs,
+    durationMs: totalDurationMs,
+    metrics: {
+      ...execResult.metrics,
+      durationMs: totalDurationMs,
+      compileMs,
+      executeMs,
+    },
+  };
 }
 
 /**
@@ -101,7 +185,7 @@ export async function executeInSandbox({
 
   const dockerAvailable = await checkDockerAvailable();
 
-  if (dockerAvailable) {
+  if (dockerAvailable && !langConfig.compiled) {
     const warmWorker = pool?.acquire(language) ?? null;
     if (warmWorker) {
       const workDir = `/tmp/job-${randomUUID().slice(0, 8)}`;
@@ -187,6 +271,27 @@ export async function executeInSandbox({
       }
     }
 
+    if (langConfig.compiled) {
+      const binaryPath = join(tempDir, langConfig.binaryName || 'main');
+      return await runTwoPhaseCompiled({
+        compileCmd: langConfig.localCommand,
+        compileArgs: langConfig.localCompileArgs(sourceFilePath, binaryPath),
+        runCmd: binaryPath,
+        runArgs: langConfig.localRunArgs ? langConfig.localRunArgs() : [],
+        stdin,
+        compileTimeoutMs: Math.min(CONFIG.COMPILE_TIMEOUT_MS, effectiveTimeoutMs),
+        executeTimeoutMs: effectiveTimeoutMs,
+        onStdout,
+        onStderr,
+        sandboxed: false,
+        engine: 'local-process-fallback',
+        extraFields: {
+          poolHit: false,
+          warning: 'Docker daemon was not detected; executed in local process fallback.',
+        },
+      });
+    }
+
     // Graceful fallback for environments without Docker daemon
     return await spawnAndMonitor({
       command: langConfig.localCommand,
@@ -227,7 +332,7 @@ function appendBoundedChunk(current, chunk, maxBytes) {
   };
 }
 
-function spawnAndMonitor({
+export function spawnAndMonitor({
   command,
   args,
   stdin,

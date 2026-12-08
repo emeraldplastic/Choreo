@@ -1,9 +1,12 @@
+import { CONFIG } from './config.js';
+
 export const SUPPORTED_LANGUAGES = {
   javascript: {
     name: 'JavaScript',
     fileExtension: 'js',
     fileName: 'main.js',
-    image: 'node:20-alpine',
+    compiled: false,
+    image: CONFIG.IMAGES.javascript,
     command: ['node', 'main.js'],
     localCommand: 'node',
     localArgs: (filePath) => [filePath],
@@ -12,10 +15,43 @@ export const SUPPORTED_LANGUAGES = {
     name: 'Python',
     fileExtension: 'py',
     fileName: 'main.py',
-    image: 'python:3.11-alpine',
+    compiled: false,
+    image: CONFIG.IMAGES.python,
     command: ['python3', '-u', 'main.py'], // -u for unbuffered stdout
     localCommand: 'python3',
     localArgs: (filePath) => ['-u', filePath],
+  },
+  cpp: {
+    name: 'C++',
+    fileExtension: 'cpp',
+    fileName: 'main.cpp',
+    compiled: true,
+    binaryName: process.platform === 'win32' ? 'main.exe' : 'main',
+    image: CONFIG.IMAGES.cpp,
+    compileCommand: (sourcePath, outputPath) => [
+      'g++',
+      '-O2',
+      '-std=c++20',
+      '-Wall',
+      sourcePath,
+      '-o',
+      outputPath,
+    ],
+    command: [
+      'sh',
+      '-c',
+      'g++ -O2 -std=c++20 -Wall /workspace/main.cpp -o /run/choreo/main && /run/choreo/main',
+    ],
+    localCommand: 'g++',
+    localCompileArgs: (sourcePath, outputPath) => [
+      '-O2',
+      '-std=c++20',
+      '-Wall',
+      sourcePath,
+      '-o',
+      outputPath,
+    ],
+    localRunArgs: () => [],
   },
 };
 
