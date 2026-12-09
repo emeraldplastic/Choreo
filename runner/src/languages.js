@@ -53,6 +53,34 @@ export const SUPPORTED_LANGUAGES = {
     ],
     localRunArgs: () => [],
   },
+  rust: {
+    name: 'Rust',
+    fileExtension: 'rs',
+    fileName: 'main.rs',
+    compiled: true,
+    binaryName: process.platform === 'win32' ? 'main.exe' : 'main',
+    image: CONFIG.IMAGES.rust,
+    compileCommand: (sourcePath, outputPath) => [
+      'rustc',
+      '-O',
+      sourcePath,
+      '-o',
+      outputPath,
+    ],
+    command: [
+      'sh',
+      '-c',
+      'rustc -O /workspace/main.rs -o /run/choreo/main && /run/choreo/main',
+    ],
+    localCommand: 'rustc',
+    localCompileArgs: (sourcePath, outputPath) => [
+      '-O',
+      sourcePath,
+      '-o',
+      outputPath,
+    ],
+    localRunArgs: () => [],
+  },
 };
 
 export function getLanguageConfig(lang) {

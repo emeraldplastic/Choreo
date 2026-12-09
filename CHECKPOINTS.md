@@ -11,7 +11,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
 - [x] **Day 1 — C++ Runner Runtime & Compile-Then-Run Pipeline** (`Roadmap #11a`)
   - Add `cpp` (`gcc:13-alpine`) support in `runner/src/languages.js` and `runner/src/config.js`.
   - Support two-phase compile + execute for compiled languages inside isolated `/tmp` execution dirs, with clear compiler diagnostics on `stderr`.
-- [ ] **Day 2 — Rust Runner Runtime & Polyglot Warm Pool Support** (`Roadmap #11b`)
+- [x] **Day 2 — Rust Runner Runtime & Polyglot Warm Pool Support** (`Roadmap #11b`)
   - Add `rust` (`rust:1.82-alpine`) to `runner/src/languages.js` and `containerPool.js` (`buildWarmExecArgs`).
   - Add unit tests verifying C++ and Rust command vectors, compile-error handling, and warm-pool stats.
 - [ ] **Day 3 — Collaborative Language Selector Sync via Yjs** (`Roadmap #11c`)

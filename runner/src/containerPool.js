@@ -26,6 +26,9 @@ export function buildWarmWorkerArgs({ workerName, langConfig }) {
   if (READ_ONLY) {
     args.push('--read-only');
     args.push('--tmpfs', '/tmp:rw,noexec,nosuid,size=32m');
+    if (langConfig.compiled) {
+      args.push('--tmpfs', '/run/choreo:rw,exec,nosuid,size=32m');
+    }
   }
 
   args.push('--workdir', '/tmp');
@@ -37,10 +40,47 @@ export function buildWarmWorkerArgs({ workerName, langConfig }) {
 }
 
 /**
+ * Builds `docker exec` arguments to compile a source file inside a warm container.
+ */
+export function buildWarmCompileArgs({ workerName, workDir, binDir = '/run/choreo', langConfig }) {
+  const sourcePath = `${workDir}/${langConfig.fileName}`;
+  const outputPath = `${binDir}/main`;
+  const compileCmd = langConfig
+    .compileCommand(sourcePath, outputPath)
+    .map((part) => `"${part}"`)
+    .join(' ');
+
+  return ['exec', '-i', workerName, 'sh', '-c', `mkdir -p "${binDir}" && ${compileCmd}`];
+}
+
+/**
+ * Builds `docker exec` arguments to run a previously compiled binary inside a warm container.
+ */
+export function buildWarmRunArgs({ workerName, binDir = '/run/choreo' }) {
+  return ['exec', '-i', workerName, `${binDir}/main`];
+}
+
+/**
  * Builds `docker exec` arguments to run code inside an already-warmed container.
  */
-export function buildWarmExecArgs({ workerName, workDir, langConfig }) {
+export function buildWarmExecArgs({ workerName, workDir, binDir = '/run/choreo', langConfig }) {
   const filePath = `${workDir}/${langConfig.fileName}`;
+  if (langConfig.compiled && typeof langConfig.compileCommand === 'function') {
+    const outputPath = `${binDir}/main`;
+    const compileCmd = langConfig
+      .compileCommand(filePath, outputPath)
+      .map((part) => `"${part}"`)
+      .join(' ');
+    return [
+      'exec',
+      '-i',
+      workerName,
+      'sh',
+      '-c',
+      `mkdir -p "${binDir}" && ${compileCmd} && "${outputPath}"`,
+    ];
+  }
+
   const runtimeCmd =
     langConfig.fileExtension === 'py'
       ? `python3 -u "${filePath}"`
@@ -250,13 +290,14 @@ export class ContainerPool {
   }
 
   /**
-   * Cleans up the per-job temporary directory inside a warm worker.
+   * Cleans up per-job temporary source and compiled binary directories inside a warm worker.
    * Returns true if cleanup succeeded cleanly; false indicates the worker should be tainted.
    */
-  async cleanupJobFiles({ worker, workDir }) {
+  async cleanupJobFiles({ worker, workDir, binDir = null }) {
     try {
+      const targets = binDir ? [workDir, binDir] : [workDir];
       const res = await this.runDockerCmd(
-        ['exec', worker.containerName, 'rm', '-rf', workDir],
+        ['exec', worker.containerName, 'rm', '-rf', ...targets],
         { timeoutMs: 2000 },
       );
       return res.exitCode === 0;
@@ -269,14 +310,14 @@ export class ContainerPool {
    * Returns a worker to the idle pool, or recycles/destroys it if tainted,
    * dirty on cleanup, over maxUses, or exceeding pool capacity.
    */
-  async release(worker, { tainted = false, workDir = null } = {}) {
+  async release(worker, { tainted = false, workDir = null, binDir = null } = {}) {
     if (!worker || !this.inUse.has(worker)) return;
     this.inUse.delete(worker);
     worker.uses += 1;
 
     let cleanupHealthy = true;
     if (!tainted && !this.shuttingDown && workDir) {
-      cleanupHealthy = await this.cleanupJobFiles({ worker, workDir });
+      cleanupHealthy = await this.cleanupJobFiles({ worker, workDir, binDir });
     }
 
     const isTainted = tainted || !cleanupHealthy;

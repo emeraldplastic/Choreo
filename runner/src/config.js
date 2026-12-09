@@ -26,5 +26,6 @@ export const CONFIG = {
     javascript: process.env.DOCKER_IMAGE_JS || 'node:20-alpine',
     python: process.env.DOCKER_IMAGE_PYTHON || 'python:3.11-alpine',
     cpp: process.env.DOCKER_IMAGE_CPP || 'gcc:13-alpine',
+    rust: process.env.DOCKER_IMAGE_RUST || 'rust:1.82-alpine',
   },
 };

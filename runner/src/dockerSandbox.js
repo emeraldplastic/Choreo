@@ -4,7 +4,12 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG } from './config.js';
-import { ContainerPool, buildWarmExecArgs } from './containerPool.js';
+import {
+  ContainerPool,
+  buildWarmCompileArgs,
+  buildWarmExecArgs,
+  buildWarmRunArgs,
+} from './containerPool.js';
 import { getLanguageConfig } from './languages.js';
 import {
   classifyExecutionOutcome,
@@ -100,6 +105,7 @@ export async function runTwoPhaseCompiled({
   onStdout = null,
   onStderr = null,
   runStep = spawnAndMonitor,
+  containerName = null,
   sandboxed = false,
   engine = 'local-process-fallback',
   extraFields = {},
@@ -110,7 +116,7 @@ export async function runTwoPhaseCompiled({
     stdin: '',
     timeoutMs: compileTimeoutMs,
     startTime: performance.now(),
-    containerName: null,
+    containerName,
     sandboxed,
     engine,
     onStdout: null,
@@ -139,7 +145,7 @@ export async function runTwoPhaseCompiled({
     stdin,
     timeoutMs: executeTimeoutMs,
     startTime: performance.now(),
-    containerName: null,
+    containerName,
     sandboxed,
     engine,
     onStdout,
@@ -185,10 +191,12 @@ export async function executeInSandbox({
 
   const dockerAvailable = await checkDockerAvailable();
 
-  if (dockerAvailable && !langConfig.compiled) {
+  if (dockerAvailable) {
     const warmWorker = pool?.acquire(language) ?? null;
     if (warmWorker) {
-      const workDir = `/tmp/job-${randomUUID().slice(0, 8)}`;
+      const jobTag = randomUUID().slice(0, 8);
+      const workDir = `/tmp/job-${jobTag}`;
+      const binDir = langConfig.compiled ? `/run/choreo/job-${jobTag}` : null;
       let tainted = false;
       try {
         await pool.stageJobFiles({
@@ -199,28 +207,54 @@ export async function executeInSandbox({
         });
 
         const acquireMs = Math.round(performance.now() - startTime);
-        const result = await spawnAndMonitor({
-          command: 'docker',
-          args: buildWarmExecArgs({
-            workerName: warmWorker.containerName,
-            workDir,
-            langConfig,
-          }),
-          stdin,
-          timeoutMs: effectiveTimeoutMs,
-          startTime,
-          containerName: warmWorker.containerName,
-          sandboxed: true,
-          engine: 'docker-warm-pool',
-          onStdout,
-          onStderr,
-          extraFields: {
-            poolHit: true,
-            acquireMs,
-            workerId: warmWorker.id,
-            resourceLimits: CONFIG.RESOURCE_LIMITS,
-          },
-        });
+        const warmExtraFields = {
+          poolHit: true,
+          acquireMs,
+          workerId: warmWorker.id,
+          resourceLimits: CONFIG.RESOURCE_LIMITS,
+        };
+
+        const result = langConfig.compiled
+          ? await runTwoPhaseCompiled({
+              compileCmd: 'docker',
+              compileArgs: buildWarmCompileArgs({
+                workerName: warmWorker.containerName,
+                workDir,
+                binDir,
+                langConfig,
+              }),
+              runCmd: 'docker',
+              runArgs: buildWarmRunArgs({
+                workerName: warmWorker.containerName,
+                binDir,
+              }),
+              stdin,
+              compileTimeoutMs: Math.min(CONFIG.COMPILE_TIMEOUT_MS, effectiveTimeoutMs),
+              executeTimeoutMs: effectiveTimeoutMs,
+              onStdout,
+              onStderr,
+              containerName: warmWorker.containerName,
+              sandboxed: true,
+              engine: 'docker-warm-pool',
+              extraFields: warmExtraFields,
+            })
+          : await spawnAndMonitor({
+              command: 'docker',
+              args: buildWarmExecArgs({
+                workerName: warmWorker.containerName,
+                workDir,
+                langConfig,
+              }),
+              stdin,
+              timeoutMs: effectiveTimeoutMs,
+              startTime,
+              containerName: warmWorker.containerName,
+              sandboxed: true,
+              engine: 'docker-warm-pool',
+              onStdout,
+              onStderr,
+              extraFields: warmExtraFields,
+            });
 
         if (result.status === 'timeout' || result.oomKilled || result.exitReason === 'spawn_error') {
           tainted = true;
@@ -230,7 +264,7 @@ export async function executeInSandbox({
         // If staging into the warm worker failed, taint it and fall through to cold run
         tainted = true;
       } finally {
-        await pool.release(warmWorker, { tainted, workDir });
+        await pool.release(warmWorker, { tainted, workDir, binDir });
       }
     }
   }
