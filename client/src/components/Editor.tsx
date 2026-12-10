@@ -1,9 +1,11 @@
 import { useRef, useEffect } from 'react';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, indentWithTab, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
+import { cpp } from '@codemirror/lang-cpp';
+import { rust } from '@codemirror/lang-rust';
 import { autocompletion, closeBrackets } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { lintGutter } from '@codemirror/lint';
@@ -11,30 +13,34 @@ import { vscodeDark } from '@uiw/codemirror-theme-vscode';
 import * as Y from 'yjs';
 import { yCollab } from 'y-codemirror.next';
 import type { WebsocketProvider } from 'y-websocket';
+import { getLanguageOption, type SupportedLanguage } from '../constants/languages';
 
 interface EditorProps {
-  language: 'javascript' | 'python';
+  language: SupportedLanguage;
   ydoc: React.RefObject<Y.Doc | null>;
   provider: React.RefObject<WebsocketProvider | null>;
   onDocChange?: (value: string) => void;
   onTyping?: (isTyping: boolean) => void;
 }
 
-const DEFAULT_CODE = `// Welcome to Choreo 🎭
-// Start typing — your collaborators will see every keystroke and cursor in real time.
-
-function fibonacci(n) {
-  if (n <= 1) return n;
-  return fibonacci(n - 1) + fibonacci(n - 2);
+function getLanguageExtension(language: SupportedLanguage) {
+  switch (language) {
+    case 'python':
+      return python();
+    case 'cpp':
+      return cpp();
+    case 'rust':
+      return rust();
+    case 'javascript':
+    default:
+      return javascript();
+  }
 }
-
-console.log('fib(10) =', fibonacci(10));
-console.log('Hello from Choreo!');
-`;
 
 export function Editor({ language, ydoc, provider, onDocChange, onTyping }: EditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const languageCompartmentRef = useRef(new Compartment());
   const onDocChangeRef = useRef(onDocChange);
   onDocChangeRef.current = onDocChange;
   const onTypingRef = useRef(onTyping);
@@ -52,10 +58,8 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
 
     // Seed with default code if the document is brand new (empty)
     if (ytext.length === 0) {
-      ytext.insert(0, DEFAULT_CODE);
+      ytext.insert(0, getLanguageOption(language).defaultCode);
     }
-
-    const langExtension = language === 'python' ? python() : javascript();
 
     const state = EditorState.create({
       doc: ytext.toString(),
@@ -68,7 +72,7 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
         autocompletion(),
         highlightSelectionMatches(),
         lintGutter(),
-        langExtension,
+        languageCompartmentRef.current.of(getLanguageExtension(language)),
         vscodeDark,
         // ---- Yjs collaborative binding & awareness cursors ----
         yCollab(ytext, prov.awareness),
@@ -157,7 +161,16 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
       viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language, ydoc, provider]);
+  }, [ydoc, provider]);
+
+  // Reconfigure CodeMirror syntax mode seamlessly when shared language changes
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: languageCompartmentRef.current.reconfigure(getLanguageExtension(language)),
+    });
+  }, [language]);
 
   return <div ref={containerRef} className="editor-container" />;
 }

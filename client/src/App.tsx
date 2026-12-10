@@ -7,7 +7,6 @@ import { useExecutionStream } from './hooks/useExecutionStream';
 
 export function App() {
   const [code, setCode] = useState('');
-  const [language, setLanguage] = useState<'javascript' | 'python'>('javascript');
   const terminalRef = useRef<TerminalPanelRef>(null);
 
   const {
@@ -16,6 +15,8 @@ export function App() {
     peers,
     connected,
     roomId,
+    language,
+    setSharedLanguage,
     userName,
     userColor,
     clientId,
@@ -50,7 +51,7 @@ export function App() {
     <div className="app">
       <Header
         language={language}
-        onLanguageChange={setLanguage}
+        onLanguageChange={setSharedLanguage}
         onRun={handleRun}
         connected={connected}
         peers={peers}

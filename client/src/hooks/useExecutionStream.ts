@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RunnerBannerInfo, TerminalPanelRef } from '../components/TerminalPanel';
+import { getLanguageOption, type SupportedLanguage } from '../constants/languages';
 
 interface UseExecutionStreamOptions {
   roomId: string;
@@ -9,7 +10,7 @@ interface UseExecutionStreamOptions {
 }
 
 interface ExecuteOptions {
-  language: 'javascript' | 'python';
+  language: SupportedLanguage;
   code: string;
 }
 
@@ -197,7 +198,7 @@ export function useExecutionStream(
   }, [connectRoomSocket]);
 
   const runLocalFallback = useCallback(
-    (code: string, language: 'javascript' | 'python') => {
+    (code: string, language: SupportedLanguage) => {
       const fallbackJobId = 'local-eval';
       setRunnerBanner({
         jobId: fallbackJobId,
@@ -209,11 +210,12 @@ export function useExecutionStream(
       });
 
       if (language !== 'javascript') {
+        const label = getLanguageOption(language).label;
         terminalRef.current?.printRunOutput({
           status: 'error',
           duration: 0,
           logs: [],
-          error: 'Gateway unavailable: Python execution requires the Choreo server & runner daemon.',
+          error: `Gateway unavailable: ${label} execution requires the Choreo server & runner daemon.`,
         });
         setRunnerBanner({
           jobId: fallbackJobId,

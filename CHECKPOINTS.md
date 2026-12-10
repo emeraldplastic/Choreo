@@ -14,7 +14,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
 - [x] **Day 2 — Rust Runner Runtime & Polyglot Warm Pool Support** (`Roadmap #11b`)
   - Add `rust` (`rust:1.82-alpine`) to `runner/src/languages.js` and `containerPool.js` (`buildWarmExecArgs`).
   - Add unit tests verifying C++ and Rust command vectors, compile-error handling, and warm-pool stats.
-- [ ] **Day 3 — Collaborative Language Selector Sync via Yjs** (`Roadmap #11c`)
+- [x] **Day 3 — Collaborative Language Selector Sync via Yjs** (`Roadmap #11c`)
   - Sync active language (`javascript` | `python` | `cpp` | `rust`) through a shared `Y.Map('meta')` in `useCollaboration.ts`.
   - Add C++/Rust syntax highlighting and language selector options in `Editor.tsx` and `Header.tsx`.
 - [ ] **Day 4 — Multi-File CRDT Store (`Y.Map` of `Y.Text`)** (`Roadmap #12a`)

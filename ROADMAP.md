@@ -58,7 +58,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 ---
 
 ### 📌 Week 6: Multi-Language & Multi-File Support
-* [ ] **Contribution 11 (`feat: multi-language runtime support (Python, JS, Rust/C++)`)**:
+* [x] **Contribution 11 (`feat: multi-language runtime support (Python, JS, Rust/C++)`)**:
   - Extend runner images with polyglot runtimes (`python:3.11-alpine`, `node:20-alpine`, `gcc/rust`).
   - Add language selector in editor syncing via Yjs state.
 * [ ] **Contribution 12 (`feat: multi-file tab navigation & virtual file tree`)**:

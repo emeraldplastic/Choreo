@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import type { Peer } from '../hooks/useCollaboration';
+import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../constants/languages';
 import { PeerList } from './PeerList';
 
 interface HeaderProps {
-  language: 'javascript' | 'python';
-  onLanguageChange: (lang: 'javascript' | 'python') => void;
+  language: SupportedLanguage;
+  onLanguageChange: (lang: SupportedLanguage) => void;
   onRun: () => void;
   connected: boolean;
   peers: Peer[];
@@ -56,10 +57,14 @@ export function Header({
         <select
           className="lang-select"
           value={language}
-          onChange={(e) => onLanguageChange(e.target.value as 'javascript' | 'python')}
+          onChange={(e) => onLanguageChange(e.target.value as SupportedLanguage)}
+          title="Runtime language (synced with all collaborators in this room)"
         >
-          <option value="javascript">JavaScript</option>
-          <option value="python">Python</option>
+          {LANGUAGE_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
         </select>
       </div>
 

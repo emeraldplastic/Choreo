@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
+import { isSupportedLanguage, type SupportedLanguage } from '../constants/languages';
 
 // Deterministic color palette for peer cursors
 export const CURSOR_COLORS = [
@@ -39,6 +40,7 @@ export function useCollaboration() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [connected, setConnected] = useState(false);
   const [clientId, setClientId] = useState<number | null>(null);
+  const [language, setLanguage] = useState<SupportedLanguage>('javascript');
 
   const roomId = useMemo(() => getOrCreateRoomId(), []);
   const initialName = useMemo(() => randomName(), []);
@@ -53,6 +55,17 @@ export function useCollaboration() {
   useEffect(() => {
     const ydoc = new Y.Doc();
     ydocRef.current = ydoc;
+
+    // Shared room metadata map (language selection, workspace config)
+    const ymeta = ydoc.getMap<unknown>('meta');
+    const syncLanguageFromMeta = () => {
+      const sharedLang = ymeta.get('language');
+      if (isSupportedLanguage(sharedLang)) {
+        setLanguage(sharedLang);
+      }
+    };
+    syncLanguageFromMeta();
+    ymeta.observe(syncLanguageFromMeta);
 
     // Connect to the y-websocket server.
     // In dev, Vite proxies /ws -> ws://localhost:3001
@@ -123,6 +136,7 @@ export function useCollaboration() {
     updatePeers();
 
     return () => {
+      ymeta.unobserve(syncLanguageFromMeta);
       provider.awareness.off('change', updatePeers);
       provider.disconnect();
       provider.destroy();
@@ -131,6 +145,18 @@ export function useCollaboration() {
       providerRef.current = null;
     };
   }, [roomId]);
+
+  // Update shared workspace language via Y.Map('meta')
+  const setSharedLanguage = useCallback((nextLang: SupportedLanguage) => {
+    if (!isSupportedLanguage(nextLang)) return;
+    setLanguage(nextLang);
+    if (ydocRef.current) {
+      const ymeta = ydocRef.current.getMap<unknown>('meta');
+      ydocRef.current.transact(() => {
+        ymeta.set('language', nextLang);
+      });
+    }
+  }, []);
 
   // Update display name dynamically in Yjs awareness
   const updateUserName = useCallback((newName: string) => {
@@ -178,6 +204,8 @@ export function useCollaboration() {
     peers,
     connected,
     roomId,
+    language,
+    setSharedLanguage,
     userName,
     userColor,
     clientId,
