@@ -17,6 +17,8 @@ import { getLanguageOption, type SupportedLanguage } from '../constants/language
 
 interface EditorProps {
   language: SupportedLanguage;
+  activeFile?: string;
+  activeYText?: Y.Text | null;
   ydoc: React.RefObject<Y.Doc | null>;
   provider: React.RefObject<WebsocketProvider | null>;
   onDocChange?: (value: string) => void;
@@ -37,7 +39,15 @@ function getLanguageExtension(language: SupportedLanguage) {
   }
 }
 
-export function Editor({ language, ydoc, provider, onDocChange, onTyping }: EditorProps) {
+export function Editor({
+  language,
+  activeFile,
+  activeYText = null,
+  ydoc,
+  provider,
+  onDocChange,
+  onTyping,
+}: EditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const languageCompartmentRef = useRef(new Compartment());
@@ -53,13 +63,15 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
     const doc = ydoc.current;
     const prov = provider.current;
 
-    // Get or initialize the shared Y.Text named "codemirror"
-    const ytext = doc.getText('codemirror');
+    // Bind to active multi-file Y.Text when available; fall back to legacy "codemirror" text
+    const ytext = activeYText ?? doc.getText('codemirror');
 
-    // Seed with default code if the document is brand new (empty)
-    if (ytext.length === 0) {
+    // Seed legacy text only when running without multi-file binding
+    if (!activeYText && ytext.length === 0) {
       ytext.insert(0, getLanguageOption(language).defaultCode);
     }
+
+    const undoManager = new Y.UndoManager(ytext);
 
     const state = EditorState.create({
       doc: ytext.toString(),
@@ -75,7 +87,7 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
         languageCompartmentRef.current.of(getLanguageExtension(language)),
         vscodeDark,
         // ---- Yjs collaborative binding & awareness cursors ----
-        yCollab(ytext, prov.awareness),
+        yCollab(ytext, prov.awareness, { undoManager }),
         keymap.of([
           ...defaultKeymap,
           ...historyKeymap,
@@ -152,16 +164,21 @@ export function Editor({ language, ydoc, provider, onDocChange, onTyping }: Edit
     });
 
     viewRef.current = view;
+    if (onDocChangeRef.current) {
+      onDocChangeRef.current(ytext.toString());
+    }
 
     return () => {
       if (typingTimerRef.current) {
         clearTimeout(typingTimerRef.current);
       }
+      undoManager.destroy();
       view.destroy();
       viewRef.current = null;
     };
+    // Rebind EditorView cleanly when switching active file Y.Text
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ydoc, provider]);
+  }, [activeYText, activeFile, ydoc, provider]);
 
   // Reconfigure CodeMirror syntax mode seamlessly when shared language changes
   useEffect(() => {

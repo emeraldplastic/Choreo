@@ -20,7 +20,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
 - [x] **Day 4 — Multi-File CRDT Store (`Y.Map` of `Y.Text`)** (`Roadmap #12a`)
   - Create `useProjectFiles.ts` managing virtual project files (`Y.Map<Y.Text>`) with create, rename, delete, and active-file selection.
   - Seed language-aware starter files cleanly.
-- [ ] **Day 5 — Multi-File Tabs & Collapsible File Tree UI** (`Roadmap #12b`)
+- [x] **Day 5 — Multi-File Tabs & Collapsible File Tree UI** (`Roadmap #12b`)
   - Add `FileTabs.tsx` and `FileTree.tsx` components in `client/src/components/`.
   - Rebind `Editor.tsx` (`yCollab`) dynamically to the active `Y.Text` and pass the active file to `/api/run`.
 
