@@ -28,7 +28,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
 
 ## Week 2 of Remaining Work: Interactive PTY & Arbitration (Days 6–10)
 
-- [ ] **Day 6 — Runner Interactive PTY Session Manager** (`Roadmap #13a`)
+- [x] **Day 6 — Runner Interactive PTY Session Manager** (`Roadmap #13a`)
   - Create `runner/src/ptySession.js` for bidirectional interactive sessions (PTY / duplex stdin-stdout streaming, resize, and signal handling) with unit tests.
 - [ ] **Day 7 — Gateway Bidirectional PTY WebSocket Bridge** (`Roadmap #13b`)
   - Add `/ws/pty` WebSocket endpoint in `server/src/index.js` forwarding `stdin`, `resize`, and `signal` frames between room peers and the runner.

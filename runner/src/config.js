@@ -14,6 +14,13 @@ export const CONFIG = {
     MAX_USES_PER_WORKER: Math.max(1, Number(process.env.RUNNER_MAX_USES) || 25),
     WARMUP_TIMEOUT_MS: 15000,
   },
+  PTY: {
+    DEFAULT_TIMEOUT_MS: 60000,
+    MAX_TIMEOUT_MS: 180000,
+    MAX_SESSIONS: Math.max(1, Number(process.env.RUNNER_MAX_PTY_SESSIONS) || 20),
+    DEFAULT_COLS: 80,
+    DEFAULT_ROWS: 24,
+  },
   RESOURCE_LIMITS: {
     MEMORY: '128m',
     MEMORY_SWAP: '128m',
