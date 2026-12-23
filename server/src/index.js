@@ -2,12 +2,14 @@
 // Hosts:
 //   1. y-websocket sync provider for real-time CRDT collaboration
 //   2. /api/run execution queue endpoint + /ws/exec room-wide stdout/stderr WebSocket broadcasting
+//   3. /ws/pty bidirectional interactive PTY WebSocket bridge to the runner daemon
 
 import http from 'node:http';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { setupWSConnection } from 'y-websocket/bin/utils';
 import { ExecutionQueue } from './executionQueue.js';
+import { PtyBridge } from './ptyBridge.js';
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -19,6 +21,11 @@ export const executionQueue = new ExecutionQueue({
   runnerUrl: RUNNER_URL,
   maxConcurrent: Number(process.env.MAX_CONCURRENT_JOBS) || 4,
   maxQueueSize: Number(process.env.MAX_QUEUE_SIZE) || 50,
+});
+
+export const ptyBridge = new PtyBridge({
+  runnerUrl: RUNNER_URL,
+  createSocket: (url) => new WebSocket(url),
 });
 
 function validateRunPayload(body) {
@@ -45,10 +52,11 @@ app.get('/api/status', async (_req, res) => {
   res.json({
     service: 'choreo-gateway',
     status: 'ok',
-    version: '0.5.0',
+    version: '0.6.0',
     uptime: process.uptime(),
     runnerStatus,
     queue: executionQueue.getStats(),
+    pty: ptyBridge.getStats(),
   });
 });
 
@@ -62,6 +70,10 @@ app.get('/api/jobs/:jobId', (req, res) => {
     return res.status(404).json({ error: 'Job not found' });
   }
   res.json(job);
+});
+
+app.get('/api/pty/sessions', (_req, res) => {
+  res.json({ sessions: ptyBridge.listSessions() });
 });
 
 // ── Execution Endpoint (Gateway Queue -> Runner Daemon) ──────
@@ -125,10 +137,11 @@ app.post('/api/run', async (req, res) => {
   }
 });
 
-// ── HTTP + Dual WebSocket Server ────────────────────────────
+// ── HTTP + Triple WebSocket Server (Yjs + Exec + PTY) ───────
 const server = http.createServer(app);
 const yjsWss = new WebSocketServer({ noServer: true });
 const execWss = new WebSocketServer({ noServer: true });
+const ptyWss = new WebSocketServer({ noServer: true });
 
 yjsWss.on('connection', (ws, req) => {
   setupWSConnection(ws, req);
@@ -191,7 +204,7 @@ execWss.on('connection', (ws, req) => {
 
   sendWsJson(ws, {
     type: 'exec:ready',
-    version: '0.5.0',
+    version: '0.6.0',
     roomId: initialRoomId || null,
   });
 
@@ -264,11 +277,123 @@ execWss.on('connection', (ws, req) => {
   });
 });
 
+ptyWss.on('connection', (ws, req) => {
+  const reqUrl = new URL(req.url || '/ws/pty', `http://${req.headers.host || 'localhost'}`);
+  let currentRoomId = reqUrl.searchParams.get('roomId') || null;
+  let leaveCurrentRoom = null;
+
+  const sendJson = (payload) => sendWsJson(ws, payload);
+
+  const bindRoom = (roomId, peerId = null) => {
+    if (!roomId) return;
+    if (currentRoomId === roomId && leaveCurrentRoom) return;
+    if (leaveCurrentRoom) {
+      leaveCurrentRoom();
+      leaveCurrentRoom = null;
+    }
+    currentRoomId = roomId;
+    leaveCurrentRoom = ptyBridge.joinRoom(roomId, sendJson, peerId);
+  };
+
+  if (currentRoomId) {
+    bindRoom(currentRoomId);
+  }
+
+  sendJson({
+    type: 'pty:ready',
+    version: '0.6.0',
+    roomId: currentRoomId,
+  });
+
+  ws.on('message', async (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      sendJson({ type: 'pty:error', error: 'Invalid JSON payload' });
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      sendJson({ type: 'pong', timestamp: Date.now() });
+      return;
+    }
+
+    if (msg.type === 'joinRoom') {
+      bindRoom(msg.roomId, msg.peerId || null);
+      return;
+    }
+
+    const targetRoomId = msg.roomId || currentRoomId;
+    if (!targetRoomId) {
+      sendJson({ type: 'pty:error', error: 'Missing required field: "roomId"' });
+      return;
+    }
+
+    if (msg.type === 'pty:start') {
+      bindRoom(targetRoomId, msg.requesterId || null);
+      try {
+        await ptyBridge.startSession({
+          roomId: targetRoomId,
+          language: msg.language,
+          code: msg.code,
+          cols: msg.cols,
+          rows: msg.rows,
+          timeoutMs: msg.timeoutMs,
+          requesterId: msg.requesterId || null,
+          requesterName: msg.requesterName || null,
+          requesterColor: msg.requesterColor || null,
+        });
+      } catch (err) {
+        sendJson({
+          type: 'pty:error',
+          roomId: targetRoomId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'pty:input') {
+      ptyBridge.sendInput(targetRoomId, msg.data ?? '');
+      return;
+    }
+
+    if (msg.type === 'pty:resize') {
+      ptyBridge.sendResize(targetRoomId, msg.cols, msg.rows);
+      return;
+    }
+
+    if (msg.type === 'pty:signal') {
+      ptyBridge.sendSignal(targetRoomId, msg.signal || 'SIGINT');
+      return;
+    }
+
+    if (msg.type === 'pty:close') {
+      await ptyBridge.closeSession(targetRoomId, 'client_close');
+    }
+  });
+
+  ws.on('close', () => {
+    if (leaveCurrentRoom) {
+      leaveCurrentRoom();
+      leaveCurrentRoom = null;
+    }
+  });
+});
+
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   if (url.pathname === '/ws/exec') {
     execWss.handleUpgrade(req, socket, head, (ws) => {
       execWss.emit('connection', ws, req);
+    });
+    return;
+  }
+
+  if (url.pathname === '/ws/pty') {
+    ptyWss.handleUpgrade(req, socket, head, (ws) => {
+      ptyWss.emit('connection', ws, req);
     });
     return;
   }
@@ -282,5 +407,14 @@ server.listen(PORT, () => {
   console.log(`[choreo] gateway + y-websocket on http://localhost:${PORT}`);
   console.log(`[choreo] WebSocket sync ready on ws://localhost:${PORT}`);
   console.log(`[choreo] WebSocket execution stream ready on ws://localhost:${PORT}/ws/exec`);
+  console.log(`[choreo] WebSocket interactive PTY ready on ws://localhost:${PORT}/ws/pty`);
   console.log(`[choreo] execution runner proxy configured -> ${RUNNER_URL}`);
 });
+
+async function handleShutdown() {
+  await ptyBridge.shutdown();
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGINT', () => void handleShutdown());
+process.on('SIGTERM', () => void handleShutdown());
