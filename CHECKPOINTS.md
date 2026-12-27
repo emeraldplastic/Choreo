@@ -32,7 +32,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
   - Create `runner/src/ptySession.js` for bidirectional interactive sessions (PTY / duplex stdin-stdout streaming, resize, and signal handling) with unit tests.
 - [x] **Day 7 — Gateway Bidirectional PTY WebSocket Bridge** (`Roadmap #13b`)
   - Add `/ws/pty` WebSocket endpoint in `server/src/index.js` forwarding `stdin`, `resize`, and `signal` frames between room peers and the runner.
-- [ ] **Day 8 — Client Interactive `xterm.js` Input Wiring** (`Roadmap #13c`)
+- [x] **Day 8 — Client Interactive `xterm.js` Input Wiring** (`Roadmap #13c`)
   - Wire `term.onData` and `term.onResize` in `TerminalPanel.tsx` and `useExecutionStream.ts` so peers can type interactive `stdin` (e.g., Python `input()`, CLI prompts) directly in the terminal.
 - [ ] **Day 9 — Terminal Input Lock & Floor-Control Arbitration** (`Roadmap #14`)
   - Add room-scoped input lock arbitration (acquire, release, idle timeout) on the gateway and a live `"Input locked by User X"` / `"Take Control"` indicator in `TerminalPanel.tsx`, plus unit tests.

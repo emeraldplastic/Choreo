@@ -938,6 +938,41 @@ html, body, #root {
   border-color: #58a6ff;
 }
 
+.terminal-mode-btn {
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+  color: #8b949e;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.terminal-mode-btn.active {
+  background: rgba(188, 140, 255, 0.16);
+  border-color: #bc8cff;
+  color: #d2a8ff;
+}
+
+.terminal-stop-btn {
+  background: rgba(248, 81, 73, 0.15);
+  border: 1px solid #f85149;
+  border-radius: 4px;
+  color: #ff7b72;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.terminal-stop-btn:hover {
+  background: rgba(248, 81, 73, 0.3);
+  color: #ffffff;
+}
+
 .terminal-size-controls {
   display: flex;
   align-items: center;

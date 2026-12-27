@@ -78,14 +78,22 @@ test('PtySessionManager runs live interactive duplex session with stdin echo and
   assert.equal(session.cols, 100);
   assert.equal(session.rows, 30);
 
-  // Wait for READY prompt
-  await new Promise((r) => setTimeout(r, 120));
-  assert.match(output, /READY/);
+  const waitForMatch = async (pattern, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pattern.test(output)) {
+      if (Date.now() > deadline) {
+        assert.match(output, pattern);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  // Wait for READY prompt deterministically
+  await waitForMatch(/READY/);
 
   // Send input with xterm-style CR (\r) and verify normalization + echo
   assert.equal(manager.writeInput(session.sessionId, 'choreo\r'), true);
-  await new Promise((r) => setTimeout(r, 120));
-  assert.match(output, /ECHO:choreo/);
+  await waitForMatch(/ECHO:choreo/);
 
   assert.equal(manager.writeInput(session.sessionId, 'exit\r'), true);
   await exited;

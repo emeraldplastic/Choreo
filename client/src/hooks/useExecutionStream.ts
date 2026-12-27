@@ -35,10 +35,34 @@ interface ExecStreamEvent {
   };
 }
 
-function getExecWsUrl(roomId: string): string {
+interface PtyStreamEvent {
+  type: string;
+  roomId?: string;
+  sessionId?: string;
+  requesterId?: string;
+  requesterName?: string;
+  requesterColor?: string;
+  data?: string;
+  error?: string;
+  exitCode?: number;
+  signal?: string | null;
+  timedOut?: boolean;
+  exitReason?: string;
+  durationMs?: number;
+  session?: {
+    sessionId: string;
+    language: string;
+    cols: number;
+    rows: number;
+    status: string;
+    engine?: string;
+  };
+}
+
+function buildRoomWsUrl(path: '/ws/exec' | '/ws/pty', envOverride: string | undefined, roomId: string): string {
   const base =
-    import.meta.env.VITE_EXEC_WS_URL ||
-    `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/exec`;
+    envOverride ||
+    `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}${path}`;
   const sep = base.includes('?') ? '&' : '?';
   return `${base}${sep}roomId=${encodeURIComponent(roomId)}`;
 }
@@ -48,14 +72,22 @@ export function useExecutionStream(
   { roomId, userName, userColor, clientId }: UseExecutionStreamOptions,
 ) {
   const [isRunning, setIsRunning] = useState(false);
+  const [isInteractive, setIsInteractive] = useState(false);
+  const [interactiveMode, setInteractiveMode] = useState(true);
   const [runnerBanner, setRunnerBanner] = useState<RunnerBannerInfo | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+
+  const execWsRef = useRef<WebSocket | null>(null);
+  const ptyWsRef = useRef<WebSocket | null>(null);
   const startedJobsRef = useRef<Set<string>>(new Set());
+  const activePtySessionRef = useRef<string | null>(null);
+  const isInteractiveRef = useRef(false);
+  isInteractiveRef.current = isInteractive;
+
   const localRequesterId = clientId ? String(clientId) : userName;
   const localRequesterIdRef = useRef(localRequesterId);
   localRequesterIdRef.current = localRequesterId;
 
-  const handleStreamEvent = useCallback(
+  const handleExecEvent = useCallback(
     (msg: ExecStreamEvent) => {
       if (!msg.jobId) return;
 
@@ -140,15 +172,85 @@ export function useExecutionStream(
     [terminalRef],
   );
 
-  const connectRoomSocket = useCallback((): Promise<WebSocket> => {
-    const existing = wsRef.current;
+  const handlePtyEvent = useCallback(
+    (msg: PtyStreamEvent) => {
+      const requesterName = msg.requesterName || 'Collaborator';
+      const requesterColor = msg.requesterColor || '#58a6ff';
+      const isSelf = msg.requesterId === localRequesterIdRef.current;
+
+      if (msg.type === 'pty:started' && msg.session) {
+        activePtySessionRef.current = msg.session.sessionId;
+        setIsRunning(true);
+        setIsInteractive(msg.session.status === 'running');
+        setRunnerBanner({
+          jobId: msg.session.sessionId,
+          requesterName,
+          requesterColor,
+          language: msg.session.language,
+          status: 'running',
+          isSelf,
+        });
+        terminalRef.current?.startStream({
+          jobId: msg.session.sessionId,
+          language: msg.session.language,
+          engineLabel: msg.session.engine || 'interactive-pty',
+          requesterName,
+          isSelf,
+        });
+        terminalRef.current?.focus();
+      } else if (msg.type === 'pty:data') {
+        if (msg.data) {
+          terminalRef.current?.write(msg.data);
+        }
+      } else if (msg.type === 'pty:exit') {
+        const exitCode = msg.exitCode ?? 0;
+        const status: 'success' | 'error' | 'timeout' = msg.timedOut
+          ? 'timeout'
+          : exitCode === 0
+            ? 'success'
+            : 'error';
+
+        terminalRef.current?.finishStream({
+          status,
+          exitCode,
+          durationMs: msg.durationMs ?? 0,
+          engine: 'interactive-pty',
+        });
+
+        setRunnerBanner((prev) =>
+          prev && (!msg.sessionId || prev.jobId === msg.sessionId)
+            ? { ...prev, status, durationMs: msg.durationMs ?? 0, exitCode }
+            : prev,
+        );
+        activePtySessionRef.current = null;
+        setIsInteractive(false);
+        setIsRunning(false);
+      } else if (msg.type === 'pty:error') {
+        terminalRef.current?.finishStream({
+          status: 'error',
+          exitCode: 1,
+          durationMs: 0,
+          error: msg.error || 'Interactive PTY error',
+        });
+        activePtySessionRef.current = null;
+        setIsInteractive(false);
+        setIsRunning(false);
+      }
+    },
+    [terminalRef],
+  );
+
+  const connectExecSocket = useCallback((): Promise<WebSocket> => {
+    const existing = execWsRef.current;
     if (existing && existing.readyState === WebSocket.OPEN) {
       return Promise.resolve(existing);
     }
 
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(getExecWsUrl(roomId));
-      wsRef.current = ws;
+      const ws = new WebSocket(
+        buildRoomWsUrl('/ws/exec', import.meta.env.VITE_EXEC_WS_URL, roomId),
+      );
+      execWsRef.current = ws;
 
       const timeout = setTimeout(() => {
         ws.close();
@@ -168,34 +270,81 @@ export function useExecutionStream(
 
       ws.onmessage = (event) => {
         try {
-          const msg = JSON.parse(String(event.data)) as ExecStreamEvent;
-          handleStreamEvent(msg);
+          handleExecEvent(JSON.parse(String(event.data)) as ExecStreamEvent);
         } catch {
           // ignore malformed messages
         }
       };
 
       ws.onclose = () => {
-        if (wsRef.current === ws) {
-          wsRef.current = null;
+        if (execWsRef.current === ws) {
+          execWsRef.current = null;
         }
       };
     });
-  }, [handleStreamEvent, roomId]);
+  }, [handleExecEvent, roomId]);
 
-  // Connect proactively on room entry so passive peers receive room broadcasts live
-  useEffect(() => {
-    void connectRoomSocket().catch(() => {
-      // Gateway may be offline during standalone frontend dev
+  const connectPtySocket = useCallback((): Promise<WebSocket> => {
+    const existing = ptyWsRef.current;
+    if (existing && existing.readyState === WebSocket.OPEN) {
+      return Promise.resolve(existing);
+    }
+
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(
+        buildRoomWsUrl('/ws/pty', import.meta.env.VITE_PTY_WS_URL, roomId),
+      );
+      ptyWsRef.current = ws;
+
+      const timeout = setTimeout(() => {
+        ws.close();
+        reject(new Error('WebSocket PTY connection timed out'));
+      }, 4000);
+
+      ws.onopen = () => {
+        clearTimeout(timeout);
+        ws.send(JSON.stringify({ type: 'joinRoom', roomId, peerId: localRequesterIdRef.current }));
+        resolve(ws);
+      };
+
+      ws.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error('Unable to connect to PTY WebSocket'));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          handlePtyEvent(JSON.parse(String(event.data)) as PtyStreamEvent);
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        if (ptyWsRef.current === ws) {
+          ptyWsRef.current = null;
+        }
+        setIsInteractive(false);
+      };
     });
+  }, [handlePtyEvent, roomId]);
+
+  // Connect proactively on room entry so passive peers receive room execution & PTY broadcasts live
+  useEffect(() => {
+    void connectExecSocket().catch(() => {});
+    void connectPtySocket().catch(() => {});
 
     return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+      if (execWsRef.current) {
+        execWsRef.current.close();
+        execWsRef.current = null;
+      }
+      if (ptyWsRef.current) {
+        ptyWsRef.current.close();
+        ptyWsRef.current = null;
       }
     };
-  }, [connectRoomSocket]);
+  }, [connectExecSocket, connectPtySocket]);
 
   const runLocalFallback = useCallback(
     (code: string, language: SupportedLanguage) => {
@@ -288,8 +437,31 @@ export function useExecutionStream(
       if (isRunning) return;
       setIsRunning(true);
 
+      if (interactiveMode) {
+        try {
+          const ptyWs = await connectPtySocket();
+          const dims = terminalRef.current?.getDimensions() ?? { cols: 80, rows: 24 };
+          ptyWs.send(
+            JSON.stringify({
+              type: 'pty:start',
+              roomId,
+              language,
+              code,
+              cols: dims.cols,
+              rows: dims.rows,
+              requesterId: localRequesterId,
+              requesterName: userName,
+              requesterColor: userColor,
+            }),
+          );
+          return;
+        } catch {
+          // Fall through to batch /api/run -> local JS fallback
+        }
+      }
+
       try {
-        await connectRoomSocket();
+        await connectExecSocket();
         const res = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -308,12 +480,78 @@ export function useExecutionStream(
           throw new Error(`Gateway returned HTTP ${res.status}`);
         }
       } catch {
-        // Fallback to local browser JS evaluation when gateway/runner stack is offline
         runLocalFallback(code, language);
       }
     },
-    [connectRoomSocket, isRunning, localRequesterId, roomId, runLocalFallback, userColor, userName],
+    [
+      connectExecSocket,
+      connectPtySocket,
+      interactiveMode,
+      isRunning,
+      localRequesterId,
+      roomId,
+      runLocalFallback,
+      terminalRef,
+      userColor,
+      userName,
+    ],
   );
+
+  const sendTerminalInput = useCallback(
+    (data: string) => {
+      const ws = ptyWsRef.current;
+      if (!isInteractiveRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'pty:input',
+          roomId,
+          sessionId: activePtySessionRef.current,
+          data,
+        }),
+      );
+    },
+    [roomId],
+  );
+
+  const sendTerminalResize = useCallback(
+    (cols: number, rows: number) => {
+      const ws = ptyWsRef.current;
+      if (!isInteractiveRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'pty:resize',
+          roomId,
+          sessionId: activePtySessionRef.current,
+          cols,
+          rows,
+        }),
+      );
+    },
+    [roomId],
+  );
+
+  const sendInterrupt = useCallback(() => {
+    const ws = ptyWsRef.current;
+    if (!isInteractiveRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        type: 'pty:signal',
+        roomId,
+        sessionId: activePtySessionRef.current,
+        signal: 'SIGINT',
+      }),
+    );
+  }, [roomId]);
+
+  const toggleInteractiveMode = useCallback(() => {
+    setInteractiveMode((prev) => !prev);
+  }, []);
 
   const dismissBanner = useCallback(() => {
     setRunnerBanner(null);
@@ -321,6 +559,12 @@ export function useExecutionStream(
 
   return {
     isRunning,
+    isInteractive,
+    interactiveMode,
+    toggleInteractiveMode,
+    sendTerminalInput,
+    sendTerminalResize,
+    sendInterrupt,
     runnerBanner,
     dismissBanner,
     execute,

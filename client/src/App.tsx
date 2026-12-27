@@ -46,7 +46,18 @@ export function App() {
     connected,
   });
 
-  const { isRunning, runnerBanner, dismissBanner, execute } = useExecutionStream(terminalRef, {
+  const {
+    isRunning,
+    isInteractive,
+    interactiveMode,
+    toggleInteractiveMode,
+    sendTerminalInput,
+    sendTerminalResize,
+    sendInterrupt,
+    runnerBanner,
+    dismissBanner,
+    execute,
+  } = useExecutionStream(terminalRef, {
     roomId,
     userName,
     userColor,
@@ -128,6 +139,12 @@ export function App() {
         <TerminalPanel
           ref={terminalRef}
           isRunning={isRunning}
+          isInteractive={isInteractive}
+          interactiveMode={interactiveMode}
+          onToggleInteractiveMode={toggleInteractiveMode}
+          onTerminalInput={sendTerminalInput}
+          onTerminalResize={sendTerminalResize}
+          onInterrupt={sendInterrupt}
           runnerBanner={runnerBanner}
           onDismissBanner={dismissBanner}
         />

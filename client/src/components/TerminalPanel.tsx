@@ -50,6 +50,8 @@ export interface TerminalPanelRef {
   startStream: (meta: StreamStartMeta) => void;
   appendStreamChunk: (stream: 'stdout' | 'stderr', chunk: string) => void;
   finishStream: (meta: StreamFinishMeta) => void;
+  getDimensions: () => { cols: number; rows: number };
+  focus: () => void;
   clear: () => void;
   reset: () => void;
   write: (data: string) => void;
@@ -58,6 +60,12 @@ export interface TerminalPanelRef {
 
 interface TerminalPanelProps {
   isRunning?: boolean;
+  isInteractive?: boolean;
+  interactiveMode?: boolean;
+  onToggleInteractiveMode?: () => void;
+  onTerminalInput?: (data: string) => void;
+  onTerminalResize?: (cols: number, rows: number) => void;
+  onInterrupt?: () => void;
   runnerBanner?: RunnerBannerInfo | null;
   onDismissBanner?: () => void;
   onClear?: () => void;
@@ -66,22 +74,38 @@ interface TerminalPanelProps {
 type PanelHeight = 'collapsed' | 'normal' | 'expanded';
 
 export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(function TerminalPanel(
-  { isRunning = false, runnerBanner = null, onDismissBanner, onClear },
+  {
+    isRunning = false,
+    isInteractive = false,
+    interactiveMode = true,
+    onToggleInteractiveMode,
+    onTerminalInput,
+    onTerminalResize,
+    onInterrupt,
+    runnerBanner = null,
+    onDismissBanner,
+    onClear,
+  },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const onTerminalInputRef = useRef(onTerminalInput);
+  onTerminalInputRef.current = onTerminalInput;
+  const onTerminalResizeRef = useRef(onTerminalResize);
+  onTerminalResizeRef.current = onTerminalResize;
+
   const [panelState, setPanelState] = useState<PanelHeight>('normal');
   const [copied, setCopied] = useState(false);
   const [lineCount, setLineCount] = useState(0);
 
   const printBanner = useCallback((term: Terminal) => {
     term.writeln('\x1b[1;35m╭─────────────────────────────────────────────────────────────╮\x1b[0m');
-    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Execution Terminal\x1b[0m \x1b[90mv0.3.0\x1b[0m                       \x1b[1;35m│\x1b[0m');
-    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[90mReal-time ANSI stream multiplexer & room broadcaster\x1b[0m       \x1b[1;35m│\x1b[0m');
+    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[1;36m🎭 Choreo Interactive Terminal\x1b[0m \x1b[90mv0.4.0\x1b[0m                     \x1b[1;35m│\x1b[0m');
+    term.writeln('\x1b[1;35m│\x1b[0m  \x1b[90mBidirectional PTY multiplexer & room execution stream\x1b[0m      \x1b[1;35m│\x1b[0m');
     term.writeln('\x1b[1;35m╰─────────────────────────────────────────────────────────────╯\x1b[0m');
-    term.writeln('\x1b[90mClick \x1b[1;32m▶ Run\x1b[90m to execute code and broadcast output to the room.\x1b[0m');
+    term.writeln('\x1b[90mClick \x1b[1;32m▶ Run\x1b[90m to execute code and interact via live stdin.\x1b[0m');
     term.writeln('');
   }, []);
 
@@ -209,15 +233,24 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
 
         setLineCount((prev) => prev + result.logs.length + 3);
       },
+      getDimensions: () => ({
+        cols: termRef.current?.cols ?? 80,
+        rows: termRef.current?.rows ?? 24,
+      }),
+      focus: () => termRef.current?.focus(),
       clear: handleClear,
       reset: handleReset,
-      write: (data: string) => termRef.current?.write(data),
+      write: (data: string) => {
+        if (!termRef.current || !data) return;
+        termRef.current.write(data);
+        setLineCount((prev) => prev + 1);
+      },
       writeln: (data: string) => termRef.current?.writeln(data),
     }),
     [handleClear, handleReset],
   );
 
-  // Initialize xterm
+  // Initialize xterm and wire bidirectional stdin (onData) & resize (onResize)
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -264,6 +297,14 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
 
     printBanner(term);
 
+    const dataDisp = term.onData((data) => {
+      onTerminalInputRef.current?.(data);
+    });
+
+    const resizeDisp = term.onResize(({ cols, rows }) => {
+      onTerminalResizeRef.current?.(cols, rows);
+    });
+
     const fitTimer = setTimeout(() => {
       try {
         fitAddon.fit();
@@ -284,6 +325,8 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
     return () => {
       clearTimeout(fitTimer);
       observer.disconnect();
+      dataDisp.dispose();
+      resizeDisp.dispose();
       term.dispose();
       termRef.current = null;
       fitAddonRef.current = null;
@@ -309,14 +352,38 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
           <span className="terminal-title">⬡ Terminal</span>
           <span className={`terminal-status-badge ${isRunning ? 'running' : 'idle'}`}>
             <span className="status-indicator-dot" />
-            {isRunning ? 'Running...' : 'Idle'}
+            {isInteractive ? 'Interactive PTY' : isRunning ? 'Running...' : 'Idle'}
           </span>
+          {onToggleInteractiveMode && (
+            <button
+              type="button"
+              className={`terminal-mode-btn ${interactiveMode ? 'active' : ''}`}
+              onClick={onToggleInteractiveMode}
+              title={
+                interactiveMode
+                  ? 'Interactive PTY mode enabled (click to switch to batch run)'
+                  : 'Batch run mode (click to enable interactive PTY stdin)'
+              }
+            >
+              {interactiveMode ? '⚡ PTY Stdin' : '⏻ Batch'}
+            </button>
+          )}
           {lineCount > 0 && (
             <span className="terminal-meta">{lineCount} events</span>
           )}
         </div>
 
         <div className="terminal-header-right">
+          {isInteractive && onInterrupt && (
+            <button
+              type="button"
+              className="terminal-stop-btn"
+              onClick={onInterrupt}
+              title="Send SIGINT (Ctrl+C) to interactive session"
+            >
+              ■ Ctrl+C
+            </button>
+          )}
           <button
             type="button"
             className="terminal-action-btn"
@@ -383,7 +450,9 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
           <div className="runner-banner-right">
             <span className="runner-outcome-pill">
               {runnerBanner.status === 'running'
-                ? 'Streaming output...'
+                ? isInteractive
+                  ? 'Interactive TTY active (type in terminal)...'
+                  : 'Streaming output...'
                 : runnerBanner.status === 'timeout'
                   ? `Timed out (${runnerBanner.durationMs ?? 0}ms)`
                   : runnerBanner.status === 'error'
