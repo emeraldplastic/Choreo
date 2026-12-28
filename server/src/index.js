@@ -280,28 +280,37 @@ execWss.on('connection', (ws, req) => {
 ptyWss.on('connection', (ws, req) => {
   const reqUrl = new URL(req.url || '/ws/pty', `http://${req.headers.host || 'localhost'}`);
   let currentRoomId = reqUrl.searchParams.get('roomId') || null;
+  let currentPeerId = reqUrl.searchParams.get('peerId') || null;
   let leaveCurrentRoom = null;
 
   const sendJson = (payload) => sendWsJson(ws, payload);
 
   const bindRoom = (roomId, peerId = null) => {
     if (!roomId) return;
-    if (currentRoomId === roomId && leaveCurrentRoom) return;
+    if (peerId) {
+      currentPeerId = peerId;
+    }
+    if (currentRoomId === roomId && leaveCurrentRoom) {
+      if (currentPeerId) {
+        ptyBridge.identifyPeer(roomId, sendJson, currentPeerId);
+      }
+      return;
+    }
     if (leaveCurrentRoom) {
       leaveCurrentRoom();
       leaveCurrentRoom = null;
     }
     currentRoomId = roomId;
-    leaveCurrentRoom = ptyBridge.joinRoom(roomId, sendJson, peerId);
+    leaveCurrentRoom = ptyBridge.joinRoom(roomId, sendJson, currentPeerId);
   };
 
   if (currentRoomId) {
-    bindRoom(currentRoomId);
+    bindRoom(currentRoomId, currentPeerId);
   }
 
   sendJson({
     type: 'pty:ready',
-    version: '0.6.0',
+    version: '0.7.0',
     roomId: currentRoomId,
   });
 
@@ -330,8 +339,10 @@ ptyWss.on('connection', (ws, req) => {
       return;
     }
 
+    const actorPeerId = msg.peerId || msg.requesterId || currentPeerId || null;
+
     if (msg.type === 'pty:start') {
-      bindRoom(targetRoomId, msg.requesterId || null);
+      bindRoom(targetRoomId, actorPeerId);
       try {
         await ptyBridge.startSession({
           roomId: targetRoomId,
@@ -340,7 +351,7 @@ ptyWss.on('connection', (ws, req) => {
           cols: msg.cols,
           rows: msg.rows,
           timeoutMs: msg.timeoutMs,
-          requesterId: msg.requesterId || null,
+          requesterId: actorPeerId,
           requesterName: msg.requesterName || null,
           requesterColor: msg.requesterColor || null,
         });
@@ -354,8 +365,50 @@ ptyWss.on('connection', (ws, req) => {
       return;
     }
 
+    if (msg.type === 'pty:lock:acquire') {
+      if (actorPeerId) currentPeerId = actorPeerId;
+      const result = ptyBridge.acquireLock(targetRoomId, {
+        peerId: actorPeerId,
+        peerName: msg.peerName || msg.requesterName || null,
+        peerColor: msg.peerColor || msg.requesterColor || null,
+        force: Boolean(msg.force),
+      });
+      if (!result.granted) {
+        sendJson({
+          type: 'pty:lock_denied',
+          roomId: targetRoomId,
+          lock: result.lock,
+          reason: result.reason,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'pty:lock:release') {
+      ptyBridge.releaseLock(targetRoomId, actorPeerId, 'released');
+      return;
+    }
+
     if (msg.type === 'pty:input') {
-      ptyBridge.sendInput(targetRoomId, msg.data ?? '');
+      const actor = actorPeerId
+        ? {
+            peerId: actorPeerId,
+            peerName: msg.peerName || null,
+            peerColor: msg.peerColor || null,
+          }
+        : null;
+      const sent = ptyBridge.sendInput(targetRoomId, msg.data ?? '', actor);
+      if (!sent && actorPeerId) {
+        const lock = ptyBridge.getLock(targetRoomId);
+        if (lock && lock.holderId !== actorPeerId) {
+          sendJson({
+            type: 'pty:lock_denied',
+            roomId: targetRoomId,
+            lock,
+            reason: 'locked_by_other',
+          });
+        }
+      }
       return;
     }
 
@@ -365,7 +418,25 @@ ptyWss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'pty:signal') {
-      ptyBridge.sendSignal(targetRoomId, msg.signal || 'SIGINT');
+      const actor = actorPeerId
+        ? {
+            peerId: actorPeerId,
+            peerName: msg.peerName || null,
+            peerColor: msg.peerColor || null,
+          }
+        : null;
+      const sent = ptyBridge.sendSignal(targetRoomId, msg.signal || 'SIGINT', actor);
+      if (!sent && actorPeerId) {
+        const lock = ptyBridge.getLock(targetRoomId);
+        if (lock && lock.holderId !== actorPeerId) {
+          sendJson({
+            type: 'pty:lock_denied',
+            roomId: targetRoomId,
+            lock,
+            reason: 'locked_by_other',
+          });
+        }
+      }
       return;
     }
 

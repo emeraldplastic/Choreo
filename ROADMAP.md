@@ -71,7 +71,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 * [x] **Contribution 13 (`feat: bidirectional PTY stream with node-pty`)**:
   - Upgrade output from static stdout stream to interactive pseudo-terminal (`node-pty`).
   - Allow users to supply stdin (e.g., interactive prompts, `input()` in Python) directly from `xterm.js`.
-* [ ] **Contribution 14 (`feat: terminal input lock & arbitration`)**:
+* [x] **Contribution 14 (`feat: terminal input lock & arbitration`)**:
   - Implement floor control / lock arbitration so multiple peers do not collide when typing interactive stdin concurrently.
 
 ---

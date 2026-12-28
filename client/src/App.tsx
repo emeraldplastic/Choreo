@@ -50,10 +50,15 @@ export function App() {
     isRunning,
     isInteractive,
     interactiveMode,
+    inputLock,
+    lockNotice,
+    localPeerId,
     toggleInteractiveMode,
     sendTerminalInput,
     sendTerminalResize,
     sendInterrupt,
+    acquireInputLock,
+    releaseInputLock,
     runnerBanner,
     dismissBanner,
     execute,
@@ -141,10 +146,15 @@ export function App() {
           isRunning={isRunning}
           isInteractive={isInteractive}
           interactiveMode={interactiveMode}
+          inputLock={inputLock}
+          localPeerId={localPeerId}
+          lockNotice={lockNotice}
           onToggleInteractiveMode={toggleInteractiveMode}
           onTerminalInput={sendTerminalInput}
           onTerminalResize={sendTerminalResize}
           onInterrupt={sendInterrupt}
+          onTakeControl={() => acquireInputLock(true)}
+          onReleaseControl={releaseInputLock}
           runnerBanner={runnerBanner}
           onDismissBanner={dismissBanner}
         />

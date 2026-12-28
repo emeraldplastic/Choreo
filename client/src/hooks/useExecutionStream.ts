@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RunnerBannerInfo, TerminalPanelRef } from '../components/TerminalPanel';
 import { getLanguageOption, type SupportedLanguage } from '../constants/languages';
+import type { TerminalInputLock } from '../utils/terminalLock';
+
+export type { TerminalInputLock };
 
 interface UseExecutionStreamOptions {
   roomId: string;
@@ -49,6 +52,8 @@ interface PtyStreamEvent {
   timedOut?: boolean;
   exitReason?: string;
   durationMs?: number;
+  lock?: TerminalInputLock | null;
+  reason?: string;
   session?: {
     sessionId: string;
     language: string;
@@ -75,6 +80,8 @@ export function useExecutionStream(
   const [isInteractive, setIsInteractive] = useState(false);
   const [interactiveMode, setInteractiveMode] = useState(true);
   const [runnerBanner, setRunnerBanner] = useState<RunnerBannerInfo | null>(null);
+  const [inputLock, setInputLock] = useState<TerminalInputLock | null>(null);
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
 
   const execWsRef = useRef<WebSocket | null>(null);
   const ptyWsRef = useRef<WebSocket | null>(null);
@@ -82,10 +89,23 @@ export function useExecutionStream(
   const activePtySessionRef = useRef<string | null>(null);
   const isInteractiveRef = useRef(false);
   isInteractiveRef.current = isInteractive;
+  const inputLockRef = useRef<TerminalInputLock | null>(null);
+  inputLockRef.current = inputLock;
+  const lockNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const localRequesterId = clientId ? String(clientId) : userName;
   const localRequesterIdRef = useRef(localRequesterId);
   localRequesterIdRef.current = localRequesterId;
+
+  const showLockNotice = useCallback((message: string) => {
+    setLockNotice(message);
+    if (lockNoticeTimerRef.current) {
+      clearTimeout(lockNoticeTimerRef.current);
+    }
+    lockNoticeTimerRef.current = setTimeout(() => {
+      setLockNotice(null);
+    }, 2600);
+  }, []);
 
   const handleExecEvent = useCallback(
     (msg: ExecStreamEvent) => {
@@ -202,6 +222,17 @@ export function useExecutionStream(
         if (msg.data) {
           terminalRef.current?.write(msg.data);
         }
+      } else if (msg.type === 'pty:lock') {
+        const nextLock = msg.lock ?? null;
+        setInputLock(nextLock);
+        if (!nextLock || nextLock.holderId === localRequesterIdRef.current) {
+          setLockNotice(null);
+        }
+      } else if (msg.type === 'pty:lock_denied') {
+        const blockingLock = msg.lock ?? null;
+        setInputLock(blockingLock);
+        const holder = blockingLock?.holderName || 'another peer';
+        showLockNotice(`Input locked by ${holder} — click Take Control to type`);
       } else if (msg.type === 'pty:exit') {
         const exitCode = msg.exitCode ?? 0;
         const status: 'success' | 'error' | 'timeout' = msg.timedOut
@@ -223,6 +254,8 @@ export function useExecutionStream(
             : prev,
         );
         activePtySessionRef.current = null;
+        setInputLock(null);
+        setLockNotice(null);
         setIsInteractive(false);
         setIsRunning(false);
       } else if (msg.type === 'pty:error') {
@@ -233,11 +266,13 @@ export function useExecutionStream(
           error: msg.error || 'Interactive PTY error',
         });
         activePtySessionRef.current = null;
+        setInputLock(null);
+        setLockNotice(null);
         setIsInteractive(false);
         setIsRunning(false);
       }
     },
-    [terminalRef],
+    [showLockNotice, terminalRef],
   );
 
   const connectExecSocket = useCallback((): Promise<WebSocket> => {
@@ -324,10 +359,19 @@ export function useExecutionStream(
         if (ptyWsRef.current === ws) {
           ptyWsRef.current = null;
         }
+        setInputLock(null);
         setIsInteractive(false);
       };
     });
   }, [handlePtyEvent, roomId]);
+
+  // Re-identify peer on open PTY socket if Yjs clientId arrives or user updates display name
+  useEffect(() => {
+    const ws = ptyWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'joinRoom', roomId, peerId: localRequesterId }));
+    }
+  }, [localRequesterId, roomId]);
 
   // Connect proactively on room entry so passive peers receive room execution & PTY broadcasts live
   useEffect(() => {
@@ -335,6 +379,9 @@ export function useExecutionStream(
     void connectPtySocket().catch(() => {});
 
     return () => {
+      if (lockNoticeTimerRef.current) {
+        clearTimeout(lockNoticeTimerRef.current);
+      }
       if (execWsRef.current) {
         execWsRef.current.close();
         execWsRef.current = null;
@@ -503,16 +550,24 @@ export function useExecutionStream(
       if (!isInteractiveRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
         return;
       }
+      const activeLock = inputLockRef.current;
+      if (activeLock && activeLock.holderId !== localRequesterIdRef.current) {
+        showLockNotice(`Input locked by ${activeLock.holderName} — click Take Control to type`);
+        return;
+      }
       ws.send(
         JSON.stringify({
           type: 'pty:input',
           roomId,
           sessionId: activePtySessionRef.current,
+          peerId: localRequesterIdRef.current,
+          peerName: userName,
+          peerColor: userColor,
           data,
         }),
       );
     },
-    [roomId],
+    [roomId, showLockNotice, userColor, userName],
   );
 
   const sendTerminalResize = useCallback(
@@ -539,12 +594,51 @@ export function useExecutionStream(
     if (!isInteractiveRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
       return;
     }
+    const activeLock = inputLockRef.current;
+    if (activeLock && activeLock.holderId !== localRequesterIdRef.current) {
+      showLockNotice(`Input locked by ${activeLock.holderName} — click Take Control first`);
+      return;
+    }
     ws.send(
       JSON.stringify({
         type: 'pty:signal',
         roomId,
         sessionId: activePtySessionRef.current,
+        peerId: localRequesterIdRef.current,
+        peerName: userName,
+        peerColor: userColor,
         signal: 'SIGINT',
+      }),
+    );
+  }, [roomId, showLockNotice, userColor, userName]);
+
+  const acquireInputLock = useCallback(
+    (force = true) => {
+      const ws = ptyWsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: 'pty:lock:acquire',
+          roomId,
+          peerId: localRequesterIdRef.current,
+          peerName: userName,
+          peerColor: userColor,
+          force,
+        }),
+      );
+      terminalRef.current?.focus();
+    },
+    [roomId, terminalRef, userColor, userName],
+  );
+
+  const releaseInputLock = useCallback(() => {
+    const ws = ptyWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'pty:lock:release',
+        roomId,
+        peerId: localRequesterIdRef.current,
       }),
     );
   }, [roomId]);
@@ -561,10 +655,15 @@ export function useExecutionStream(
     isRunning,
     isInteractive,
     interactiveMode,
+    inputLock,
+    lockNotice,
+    localPeerId: localRequesterId,
     toggleInteractiveMode,
     sendTerminalInput,
     sendTerminalResize,
     sendInterrupt,
+    acquireInputLock,
+    releaseInputLock,
     runnerBanner,
     dismissBanner,
     execute,

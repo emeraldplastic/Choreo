@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback, useImperativeHandle, forwardR
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import 'xterm/css/xterm.css';
+import { resolveTerminalLockView, type TerminalInputLock } from '../utils/terminalLock';
 
 export interface RunLog {
   type: 'log' | 'err' | 'warn';
@@ -62,10 +63,15 @@ interface TerminalPanelProps {
   isRunning?: boolean;
   isInteractive?: boolean;
   interactiveMode?: boolean;
+  inputLock?: TerminalInputLock | null;
+  localPeerId?: string | null;
+  lockNotice?: string | null;
   onToggleInteractiveMode?: () => void;
   onTerminalInput?: (data: string) => void;
   onTerminalResize?: (cols: number, rows: number) => void;
   onInterrupt?: () => void;
+  onTakeControl?: () => void;
+  onReleaseControl?: () => void;
   runnerBanner?: RunnerBannerInfo | null;
   onDismissBanner?: () => void;
   onClear?: () => void;
@@ -78,10 +84,15 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
     isRunning = false,
     isInteractive = false,
     interactiveMode = true,
+    inputLock = null,
+    localPeerId = null,
+    lockNotice = null,
     onToggleInteractiveMode,
     onTerminalInput,
     onTerminalResize,
     onInterrupt,
+    onTakeControl,
+    onReleaseControl,
     runnerBanner = null,
     onDismissBanner,
     onClear,
@@ -99,6 +110,7 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
   const [panelState, setPanelState] = useState<PanelHeight>('normal');
   const [copied, setCopied] = useState(false);
   const [lineCount, setLineCount] = useState(0);
+  const lockView = resolveTerminalLockView(inputLock, localPeerId, isInteractive);
 
   const printBanner = useCallback((term: Terminal) => {
     term.writeln('\x1b[1;35m╭─────────────────────────────────────────────────────────────╮\x1b[0m');
@@ -368,6 +380,48 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
               {interactiveMode ? '⚡ PTY Stdin' : '⏻ Batch'}
             </button>
           )}
+          {isInteractive && (
+            <span
+              className={`terminal-lock-pill ownership-${lockView.ownership}`}
+              title={
+                lockView.ownership === 'other'
+                  ? 'Another collaborator holds terminal input control'
+                  : lockView.ownership === 'self'
+                    ? 'You currently own terminal stdin control'
+                    : 'Any peer can type or claim terminal control'
+              }
+            >
+              <span
+                className="terminal-lock-dot"
+                style={lockView.holderColor ? { backgroundColor: lockView.holderColor } : undefined}
+              />
+              {lockView.label}
+            </span>
+          )}
+          {isInteractive && lockView.canTakeControl && onTakeControl && (
+            <button
+              type="button"
+              className="terminal-take-control-btn"
+              onClick={onTakeControl}
+              title={
+                lockView.ownership === 'other'
+                  ? 'Take terminal input control from current holder'
+                  : 'Claim terminal input control'
+              }
+            >
+              {lockView.ownership === 'other' ? 'Take Control' : 'Claim Input'}
+            </button>
+          )}
+          {isInteractive && lockView.canReleaseControl && onReleaseControl && (
+            <button
+              type="button"
+              className="terminal-release-lock-btn"
+              onClick={onReleaseControl}
+              title="Release terminal input lock so peers can type"
+            >
+              Release Lock
+            </button>
+          )}
           {lineCount > 0 && (
             <span className="terminal-meta">{lineCount} events</span>
           )}
@@ -379,7 +433,12 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
               type="button"
               className="terminal-stop-btn"
               onClick={onInterrupt}
-              title="Send SIGINT (Ctrl+C) to interactive session"
+              disabled={!lockView.canType}
+              title={
+                lockView.canType
+                  ? 'Send SIGINT (Ctrl+C) to interactive session'
+                  : `${lockView.label} — take control to send Ctrl+C`
+              }
             >
               ■ Ctrl+C
             </button>
@@ -473,10 +532,28 @@ export const TerminalPanel = forwardRef<TerminalPanelRef, TerminalPanelProps>(fu
         </div>
       )}
 
+      {/* Terminal Input Lock Warning Notice */}
+      {lockNotice && panelState !== 'collapsed' && (
+        <div className="terminal-lock-notice" role="status">
+          <span>🔒 {lockNotice}</span>
+          {onTakeControl && (
+            <button
+              type="button"
+              className="terminal-take-control-btn"
+              onClick={onTakeControl}
+            >
+              Take Control
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Terminal Canvas Container */}
       <div
         ref={containerRef}
-        className={`terminal-canvas-container ${panelState === 'collapsed' ? 'hidden' : ''}`}
+        className={`terminal-canvas-container ${panelState === 'collapsed' ? 'hidden' : ''} ${
+          isInteractive && lockView.ownership === 'other' ? 'input-locked' : ''
+        }`}
       />
     </div>
   );

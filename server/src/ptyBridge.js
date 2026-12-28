@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 const MAX_REPLAY_BYTES = 64 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT_MS = 5000;
+export const DEFAULT_LOCK_IDLE_TIMEOUT_MS = 15_000;
 
 /**
  * Converts an HTTP/HTTPS runner base URL into its `/ws/pty` WebSocket endpoint URL.
@@ -18,23 +19,31 @@ export function toRunnerWsUrl(runnerHttpUrl) {
 
 /**
  * Bridges bidirectional `/ws/pty` client WebSocket connections (grouped by room)
- * to the runner daemon's `/ws/pty` interactive PTY sessions.
+ * to the runner daemon's `/ws/pty` interactive PTY sessions, with room-scoped
+ * terminal input lock & floor-control arbitration.
  */
 export class PtyBridge {
   /**
    * @param {object} options
    * @param {string} options.runnerUrl
    * @param {(url: string) => any} options.createSocket
+   * @param {number} [options.lockIdleTimeoutMs]
    */
-  constructor({ runnerUrl, createSocket }) {
+  constructor({ runnerUrl, createSocket, lockIdleTimeoutMs = DEFAULT_LOCK_IDLE_TIMEOUT_MS }) {
     this.runnerWsUrl = toRunnerWsUrl(runnerUrl);
     this.createSocket = createSocket;
+    this.lockIdleTimeoutMs =
+      Number.isFinite(lockIdleTimeoutMs) && lockIdleTimeoutMs > 0
+        ? lockIdleTimeoutMs
+        : DEFAULT_LOCK_IDLE_TIMEOUT_MS;
     this.roomPeers = new Map(); // roomId -> Set<{ sendJson, peerId }>
     this.roomSessions = new Map(); // roomId -> session record
+    this.roomLocks = new Map(); // roomId -> lock record
   }
 
   /**
-   * Registers a connected client listener for a room and replays any active PTY session buffer.
+   * Registers a connected client listener for a room and replays any active PTY session
+   * buffer and current input lock state.
    */
   joinRoom(roomId, sendJson, peerId = null) {
     if (!roomId || typeof sendJson !== 'function') return () => {};
@@ -70,12 +79,156 @@ export class PtyBridge {
       }
     }
 
+    const activeLock = this.getLock(roomId);
+    if (activeLock) {
+      sendJson({
+        type: 'pty:lock',
+        roomId,
+        lock: activeLock,
+        reason: 'sync',
+        replayed: true,
+      });
+    }
+
     return () => {
+      const disconnectedPeerId = peerEntry.peerId;
       peers.delete(peerEntry);
       if (peers.size === 0) {
         this.roomPeers.delete(roomId);
       }
+      if (disconnectedPeerId) {
+        const stillConnectedWithSameId = Array.from(peers).some(
+          (p) => p.peerId === disconnectedPeerId,
+        );
+        if (!stillConnectedWithSameId) {
+          this.releaseLock(roomId, disconnectedPeerId, 'peer_disconnected');
+        }
+      }
     };
+  }
+
+  /**
+   * Updates the associated peerId for an existing room socket subscription.
+   */
+  identifyPeer(roomId, sendJson, peerId) {
+    if (!roomId || !peerId) return false;
+    const peers = this.roomPeers.get(roomId);
+    if (!peers) return false;
+    for (const entry of peers) {
+      if (entry.sendJson === sendJson) {
+        entry.peerId = peerId;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns a public snapshot of the current room input lock, or null if unlocked.
+   */
+  getLock(roomId) {
+    return this.#serializeLock(this.roomLocks.get(roomId) || null);
+  }
+
+  /**
+   * Attempts to acquire (or take over when `force: true`) the room's terminal input lock.
+   */
+  acquireLock(
+    roomId,
+    { peerId, peerName = null, peerColor = null, force = false, broadcast = true } = {},
+  ) {
+    if (!roomId || !peerId) {
+      return {
+        granted: false,
+        reason: 'invalid_request',
+        lock: this.getLock(roomId),
+      };
+    }
+
+    const existing = this.roomLocks.get(roomId);
+    if (existing && existing.holderId !== peerId && !force) {
+      return {
+        granted: false,
+        reason: 'locked_by_other',
+        lock: this.#serializeLock(existing),
+      };
+    }
+
+    const reason = !existing ? 'acquired' : existing.holderId === peerId ? 'renewed' : 'taken';
+    const previousHolder =
+      existing && existing.holderId !== peerId
+        ? { holderId: existing.holderId, holderName: existing.holderName }
+        : null;
+
+    if (existing?.idleTimer) {
+      clearTimeout(existing.idleTimer);
+    }
+
+    const now = Date.now();
+    const record = {
+      roomId,
+      holderId: peerId,
+      holderName: peerName || (existing?.holderId === peerId ? existing.holderName : null) || peerId,
+      holderColor:
+        peerColor || (existing?.holderId === peerId ? existing.holderColor : null) || '#58a6ff',
+      acquiredAt: existing && existing.holderId === peerId ? existing.acquiredAt : now,
+      lastActivityAt: now,
+      expiresAt: now + this.lockIdleTimeoutMs,
+      idleTimer: null,
+    };
+
+    this.roomLocks.set(roomId, record);
+    this.#scheduleLockTimeout(roomId, record);
+
+    const snapshot = this.#serializeLock(record);
+    if (broadcast && (reason === 'acquired' || reason === 'taken')) {
+      this.#broadcastRoom(roomId, {
+        type: 'pty:lock',
+        roomId,
+        lock: snapshot,
+        reason,
+        ...(previousHolder
+          ? {
+              previousHolderId: previousHolder.holderId,
+              previousHolderName: previousHolder.holderName,
+            }
+          : {}),
+      });
+    }
+
+    return {
+      granted: true,
+      reason,
+      lock: snapshot,
+    };
+  }
+
+  /**
+   * Releases the room's terminal input lock (restricted to current holder unless `peerId` is null).
+   */
+  releaseLock(roomId, peerId = null, reason = 'released') {
+    const existing = this.roomLocks.get(roomId);
+    if (!existing) return false;
+    if (peerId !== null && peerId !== undefined && existing.holderId !== peerId) {
+      return false;
+    }
+
+    if (existing.idleTimer) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = null;
+    }
+    this.roomLocks.delete(roomId);
+
+    this.#broadcastRoom(roomId, {
+      type: 'pty:lock',
+      roomId,
+      lock: null,
+      reason,
+      previousHolderId: existing.holderId,
+      previousHolderName: existing.holderName,
+    });
+
+    return true;
   }
 
   /**
@@ -158,6 +311,15 @@ export class PtyBridge {
             timeoutMs,
           }),
         );
+        if (requesterId) {
+          this.acquireLock(roomId, {
+            peerId: requesterId,
+            peerName: actor.requesterName,
+            peerColor: actor.requesterColor,
+            force: true,
+            broadcast: false,
+          });
+        }
         resolve();
       };
 
@@ -194,12 +356,22 @@ export class PtyBridge {
         if (msg.type === 'pty:started') {
           sessionRecord.meta = msg.session || sessionRecord.meta;
           sessionRecord.status = msg.session?.status || 'running';
+          const initialLock = this.getLock(roomId);
           this.#broadcastRoom(roomId, {
             type: 'pty:started',
             roomId,
             session: sessionRecord.meta,
+            inputLock: initialLock,
             ...actor,
           });
+          if (initialLock) {
+            this.#broadcastRoom(roomId, {
+              type: 'pty:lock',
+              roomId,
+              lock: initialLock,
+              reason: 'acquired',
+            });
+          }
           return;
         }
 
@@ -235,6 +407,7 @@ export class PtyBridge {
           if (this.roomSessions.get(roomId)?.sessionId === sessionId) {
             this.roomSessions.delete(roomId);
           }
+          this.releaseLock(roomId, null, 'session_ended');
           this.#broadcastRoom(roomId, {
             type: 'pty:exit',
             roomId,
@@ -250,6 +423,7 @@ export class PtyBridge {
         }
 
         if (msg.type === 'pty:error') {
+          this.releaseLock(roomId, null, 'session_ended');
           this.#broadcastRoom(roomId, {
             type: 'pty:error',
             roomId,
@@ -263,6 +437,7 @@ export class PtyBridge {
         if (this.roomSessions.get(roomId)?.sessionId === sessionId && sessionRecord.status !== 'exited') {
           sessionRecord.status = 'exited';
           this.roomSessions.delete(roomId);
+          this.releaseLock(roomId, null, 'session_ended');
           this.#broadcastRoom(roomId, {
             type: 'pty:exit',
             roomId,
@@ -296,11 +471,15 @@ export class PtyBridge {
   }
 
   /**
-   * Forwards raw terminal stdin to the room's active runner PTY session.
+   * Forwards raw terminal stdin to the room's active runner PTY session if the caller
+   * owns (or can auto-acquire) the room input lock.
    */
-  sendInput(roomId, data) {
+  sendInput(roomId, data, actor = null) {
     const session = this.roomSessions.get(roomId);
     if (!session || session.status !== 'running') {
+      return false;
+    }
+    if (!this.#authorizeActor(roomId, actor)) {
       return false;
     }
     session.upstream.send(
@@ -333,11 +512,14 @@ export class PtyBridge {
   }
 
   /**
-   * Forwards an interrupt/termination signal to the room's active runner PTY session.
+   * Forwards an interrupt/termination signal to the room's active runner PTY session if authorized.
    */
-  sendSignal(roomId, signal = 'SIGINT') {
+  sendSignal(roomId, signal = 'SIGINT', actor = null) {
     const session = this.roomSessions.get(roomId);
     if (!session || session.status !== 'running') {
+      return false;
+    }
+    if (!this.#authorizeActor(roomId, actor)) {
       return false;
     }
     session.upstream.send(
@@ -351,13 +533,14 @@ export class PtyBridge {
   }
 
   /**
-   * Closes the active PTY session for a room and cleans up its upstream socket.
+   * Closes the active PTY session for a room and cleans up its upstream socket and lock.
    */
   async closeSession(roomId, reason = 'client_close') {
     const session = this.roomSessions.get(roomId);
     if (!session) return false;
     this.roomSessions.delete(roomId);
     session.status = 'exited';
+    this.releaseLock(roomId, null, 'session_ended');
 
     try {
       session.upstream.send(
@@ -390,6 +573,7 @@ export class PtyBridge {
       requesterName: s.requesterName,
       cols: s.meta?.cols ?? 80,
       rows: s.meta?.rows ?? 24,
+      inputLock: this.getLock(s.roomId),
     }));
   }
 
@@ -397,12 +581,72 @@ export class PtyBridge {
     return {
       activeSessions: this.roomSessions.size,
       connectedRooms: this.roomPeers.size,
+      lockedRooms: this.roomLocks.size,
     };
   }
 
   async shutdown() {
     const roomIds = Array.from(this.roomSessions.keys());
     await Promise.all(roomIds.map((id) => this.closeSession(id, 'gateway_shutdown')));
+    for (const roomId of Array.from(this.roomLocks.keys())) {
+      this.releaseLock(roomId, null, 'gateway_shutdown');
+    }
+  }
+
+  #authorizeActor(roomId, actor) {
+    const peerId = typeof actor === 'string' ? actor : actor?.peerId;
+    if (!peerId) {
+      // Untracked/legacy callers bypass peer lock ownership checks while keeping existing locks alive
+      const existing = this.roomLocks.get(roomId);
+      if (existing) {
+        this.#scheduleLockTimeout(roomId, existing);
+      }
+      return true;
+    }
+
+    const existing = this.roomLocks.get(roomId);
+    if (!existing) {
+      const result = this.acquireLock(roomId, {
+        peerId,
+        peerName: typeof actor === 'object' ? actor.peerName : null,
+        peerColor: typeof actor === 'object' ? actor.peerColor : null,
+      });
+      return result.granted;
+    }
+
+    if (existing.holderId !== peerId) {
+      return false;
+    }
+
+    this.#scheduleLockTimeout(roomId, existing);
+    return true;
+  }
+
+  #scheduleLockTimeout(roomId, record) {
+    if (record.idleTimer) {
+      clearTimeout(record.idleTimer);
+    }
+    const now = Date.now();
+    record.lastActivityAt = now;
+    record.expiresAt = now + this.lockIdleTimeoutMs;
+    record.idleTimer = setTimeout(() => {
+      if (this.roomLocks.get(roomId) === record) {
+        this.releaseLock(roomId, null, 'idle_timeout');
+      }
+    }, this.lockIdleTimeoutMs);
+    record.idleTimer.unref?.();
+  }
+
+  #serializeLock(record) {
+    if (!record) return null;
+    return {
+      holderId: record.holderId,
+      holderName: record.holderName,
+      holderColor: record.holderColor,
+      acquiredAt: record.acquiredAt,
+      lastActivityAt: record.lastActivityAt,
+      expiresAt: record.expiresAt,
+    };
   }
 
   #broadcastRoom(roomId, payload) {
