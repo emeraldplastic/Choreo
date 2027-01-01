@@ -77,7 +77,7 @@ This roadmap is designed for steady, high-impact contributions (approx. 1 to 2 t
 ---
 
 ### 📌 Week 8: Hardening, CI/CD & Production Polish
-* [ ] **Contribution 15 (`security: seccomp profile & non-root sandbox hardening`)**:
+* [x] **Contribution 15 (`security: seccomp profile & non-root sandbox hardening`)**:
   - Add strict custom seccomp profile blocking dangerous syscalls (`ptrace`, `chroot`, `mount`, etc.).
   - Run execution processes strictly as unprivileged user `nobody:nogroup`.
 * [ ] **Contribution 16 (`ci: GitHub Actions automated workflow & demo deployment`)**:

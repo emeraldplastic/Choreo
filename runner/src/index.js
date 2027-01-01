@@ -65,6 +65,12 @@ app.get('/health', async (_req, res) => {
     dockerAvailable: docker,
     supportedLanguages: Object.keys(SUPPORTED_LANGUAGES),
     resourceLimits: CONFIG.RESOURCE_LIMITS,
+    securityPolicy: {
+      user: CONFIG.SECURITY.USER,
+      capDrop: CONFIG.SECURITY.CAP_DROP,
+      noNewPrivileges: CONFIG.SECURITY.NO_NEW_PRIVILEGES,
+      seccompEnabled: Boolean(CONFIG.SECURITY.SECCOMP_PROFILE),
+    },
     timeoutPolicy: {
       minMs: CONFIG.MIN_TIMEOUT_MS,
       defaultMs: CONFIG.DEFAULT_TIMEOUT_MS,

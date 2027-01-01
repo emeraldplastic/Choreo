@@ -36,7 +36,7 @@ A human-paced, day-by-day execution plan to take **Choreo** from Milestone #10 (
   - Wire `term.onData` and `term.onResize` in `TerminalPanel.tsx` and `useExecutionStream.ts` so peers can type interactive `stdin` (e.g., Python `input()`, CLI prompts) directly in the terminal.
 - [x] **Day 9 — Terminal Input Lock & Floor-Control Arbitration** (`Roadmap #14`)
   - Add room-scoped input lock arbitration (acquire, release, idle timeout) on the gateway and a live `"Input locked by User X"` / `"Take Control"` indicator in `TerminalPanel.tsx`, plus unit tests.
-- [ ] **Day 10 — Seccomp Profile & Non-Root Sandbox Hardening** (`Roadmap #15`)
+- [x] **Day 10 — Seccomp Profile & Non-Root Sandbox Hardening** (`Roadmap #15`)
   - Add `runner/seccomp-sandbox.json` blocking dangerous syscalls (`ptrace`, `mount`, `chroot`, `kexec_load`, `reboot`, etc.).
   - Enforce `--security-opt=seccomp=...`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, and `--user=65534:65534` (`nobody:nogroup`) in `dockerSandbox.js` & `containerPool.js`, with unit tests.
 

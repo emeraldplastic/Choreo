@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { CONFIG } from './config.js';
+import { CONFIG, buildSandboxSecurityArgs } from './config.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
 import { forceRemoveContainer } from './watchdog.js';
 
@@ -21,6 +21,7 @@ export function buildWarmWorkerArgs({ workerName, langConfig }) {
     `--cpus=${CPUS}`,
     `--pids-limit=${PIDS_LIMIT}`,
     `--network=${NETWORK}`,
+    ...buildSandboxSecurityArgs(),
   ];
 
   if (READ_ONLY) {

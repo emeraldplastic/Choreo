@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CONFIG } from './config.js';
+import { CONFIG, buildSandboxSecurityArgs } from './config.js';
 import { getLanguageConfig } from './languages.js';
 import { checkDockerAvailable, spawnAndMonitor } from './dockerSandbox.js';
 import { forceRemoveContainer } from './watchdog.js';
@@ -62,6 +62,7 @@ export function buildPtyDockerArgs({
     `--cpus=${CPUS}`,
     `--pids-limit=${PIDS_LIMIT}`,
     `--network=${NETWORK}`,
+    ...buildSandboxSecurityArgs(),
     '-e',
     'TERM=xterm-256color',
   );

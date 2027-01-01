@@ -1,3 +1,9 @@
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_SECCOMP_PROFILE_PATH = fileURLToPath(
+  new URL('../seccomp-sandbox.json', import.meta.url),
+);
+
 export const CONFIG = {
   PORT: process.env.RUNNER_PORT || 3002,
   HOST: process.env.RUNNER_HOST || '0.0.0.0',
@@ -29,6 +35,12 @@ export const CONFIG = {
     NETWORK: 'none',
     READ_ONLY: true,
   },
+  SECURITY: {
+    USER: process.env.RUNNER_SANDBOX_USER || '65534:65534', // nobody:nogroup
+    CAP_DROP: 'ALL',
+    NO_NEW_PRIVILEGES: process.env.RUNNER_NO_NEW_PRIVILEGES !== 'false',
+    SECCOMP_PROFILE: process.env.RUNNER_SECCOMP_PROFILE || DEFAULT_SECCOMP_PROFILE_PATH,
+  },
   IMAGES: {
     javascript: process.env.DOCKER_IMAGE_JS || 'node:20-alpine',
     python: process.env.DOCKER_IMAGE_PYTHON || 'python:3.11-alpine',
@@ -36,3 +48,28 @@ export const CONFIG = {
     rust: process.env.DOCKER_IMAGE_RUST || 'rust:1.82-alpine',
   },
 };
+
+/**
+ * Returns hardened Docker CLI security flags enforced on all sandboxed containers.
+ */
+export function buildSandboxSecurityArgs({
+  user = CONFIG.SECURITY.USER,
+  capDrop = CONFIG.SECURITY.CAP_DROP,
+  noNewPrivileges = CONFIG.SECURITY.NO_NEW_PRIVILEGES,
+  seccompProfile = CONFIG.SECURITY.SECCOMP_PROFILE,
+} = {}) {
+  const args = [];
+  if (user) {
+    args.push(`--user=${user}`);
+  }
+  if (capDrop) {
+    args.push(`--cap-drop=${capDrop}`);
+  }
+  if (noNewPrivileges) {
+    args.push('--security-opt=no-new-privileges:true');
+  }
+  if (seccompProfile) {
+    args.push(`--security-opt=seccomp=${seccompProfile}`);
+  }
+  return args;
+}
